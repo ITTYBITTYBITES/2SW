@@ -29,12 +29,22 @@ import '../services/leaderboard_service.dart' as live_lb;
 class AppController extends ChangeNotifier {
   GameState _state = const GameState();
   bool _loaded = false;
+  String? _startupNotice;
+
+  /// Non-fatal startup problem (gateway init / save load) worth
+  /// surfacing once; the app always starts regardless.
+  String? get startupNotice => _startupNotice;
 
   /// Phase 3: Live AdMob, Play Billing, Leaderboard, and Audio adapters (fallback to NoOp on web).
-  final AdGateway adGateway = kIsWeb ? NoOpAdGateway() : live_ads.AdMobGateway();
-  final BillingGateway billingGateway = kIsWeb ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
-  final LeaderboardGateway leaderboardGateway = kIsWeb ? NoOpLeaderboardGateway() : live_lb.PlayGamesLeaderboardGateway();
-  final AudioGateway audioGateway = kIsWeb ? NoOpAudioGateway() : live_audio.LiveAudioGateway();
+  /// Non-final so a gateway whose initialize() throws at startup can
+  /// be swapped for its NoOp counterpart instead of blocking launch.
+  AdGateway adGateway = kIsWeb ? NoOpAdGateway() : live_ads.AdMobGateway();
+  BillingGateway billingGateway =
+      kIsWeb ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
+  LeaderboardGateway leaderboardGateway =
+      kIsWeb ? NoOpLeaderboardGateway() : live_lb.PlayGamesLeaderboardGateway();
+  final AudioGateway audioGateway =
+      kIsWeb ? NoOpAudioGateway() : live_audio.LiveAudioGateway();
 
   final PackEngine _packEngine = PackEngine(catalog: RosterCatalog.starter);
   StorageService? _storage;
@@ -49,52 +59,155 @@ class AppController extends ChangeNotifier {
       isDailyAvailable(_state.lastDailyClaim, DateTime.now());
 
   Future<void> load() async {
-    await adGateway.initialize();
-    await billingGateway.initialize();
-    await leaderboardGateway.initialize();
+    // Wire Play purchase confirmations into state BEFORE initialize()
+    // subscribes to purchaseStream, so no confirmed purchase is lost.
+    final liveBilling = billingGateway;
+    if (liveBilling is live_billing.PlayBillingGateway) {
+      liveBilling.onPurchaseConfirmed = (productId) {
+        unawaited(_applyConfirmedPurchase(productId));
+      };
+      liveBilling.onPurchasesRestored = (productIds) {
+        unawaited(_applyConfirmedRestore(productIds));
+      };
+    }
+    // Each gateway init is guarded: a throwing AdMob/IAP/Play Games
+    // init must never block launch (fall back to NoOp + notice).
+    try {
+      await adGateway.initialize();
+    } catch (e, st) {
+      debugPrint('[AdGateway Init FAILED] $e\n$st');
+      adGateway = NoOpAdGateway();
+      _startupNotice ??= 'Ads unavailable this session.';
+    }
+    try {
+      await billingGateway.initialize();
+    } catch (e, st) {
+      debugPrint('[BillingGateway Init FAILED] $e\n$st');
+      billingGateway = NoOpBillingGateway();
+      _startupNotice ??= 'Store unavailable this session.';
+    }
+    try {
+      await leaderboardGateway.initialize();
+    } catch (e, st) {
+      debugPrint('[LeaderboardGateway Init FAILED] $e\n$st');
+      leaderboardGateway = NoOpLeaderboardGateway();
+      _startupNotice ??= 'Leaderboard unavailable this session.';
+    }
     try {
       await audioGateway.initialize();
     } catch (e, st) {
       debugPrint('[AudioGateway Init FAILED] $e\n$st');
     }
-    if (kIsWeb) {
-      _storage = MemoryStorageService(); // localStorage adapter: Phase 4
-    } else {
-      final dir = await getApplicationDocumentsDirectory();
-      _storage = FileStorageService(dir.path);
-      // One-time tolerant legacy import (docs/04 §7).
-      final legacy = FileStorageService(dir.path);
-      // FileStorageService has no raw read by path other than key; the
-      // legacy file lives beside game_state.json under the same key.
-      final raw = await legacy.read('progress.cfg');
-      if (raw != null) {
-        final merged = importLegacyProgressCfg(raw, base: const GameState());
-        if (merged != null) {
-          _state = merged;
-          await _storage!.write(gameStateKey, _state.encode());
-          try {
-            final legacyFile = File('${dir.path}/progress.cfg');
-            if (await legacyFile.exists()) {
-              final retired = File('${dir.path}/progress.cfg.migrated');
-              if (await retired.exists()) {
-                await retired.delete();
+    try {
+      if (kIsWeb) {
+        _storage = MemoryStorageService(); // localStorage adapter: Phase 4
+      } else {
+        final dir = await getApplicationDocumentsDirectory();
+        _storage = FileStorageService(dir.path);
+        // One-time tolerant legacy import (docs/04 §7).
+        final legacy = FileStorageService(dir.path);
+        // FileStorageService has no raw read by path other than key; the
+        // legacy file lives beside game_state.json under the same key.
+        final raw = await legacy.read('progress.cfg');
+        if (raw != null) {
+          final merged = importLegacyProgressCfg(raw, base: const GameState());
+          if (merged != null) {
+            _state = merged;
+            await _storage!.write(gameStateKey, _state.encode());
+            try {
+              final legacyFile = File('${dir.path}/progress.cfg');
+              if (await legacyFile.exists()) {
+                final retired = File('${dir.path}/progress.cfg.migrated');
+                if (await retired.exists()) {
+                  await retired.delete();
+                }
+                await legacyFile.rename(retired.path);
               }
-              await legacyFile.rename(retired.path);
+            } catch (e) {
+              debugPrint('[LegacyImport] Failed to retire progress.cfg: $e');
             }
-          } catch (e) {
-            debugPrint('[LegacyImport] Failed to retire progress.cfg: $e');
           }
         }
       }
+      _state = await loadGameState(_storage!);
+      final storedAvatar = await _storage!.read(_avatarKey);
+      if (storedAvatar != null && storedAvatar.trim().isNotEmpty) {
+        _avatarId = storedAvatar.trim();
+      }
+    } catch (e, st) {
+      // Corrupt/unreadable save must not brick launch: start fresh for
+      // this session and surface a non-fatal notice.
+      debugPrint('[LoadGameState FAILED] $e\n$st');
+      _state = const GameState();
+      _storage ??= MemoryStorageService();
+      _startupNotice ??=
+          'Saved progress could not be loaded. Starting fresh this session.';
     }
-    _state = await loadGameState(_storage!);
-    final storedAvatar = await _storage!.read(_avatarKey);
-    if (storedAvatar != null && storedAvatar.trim().isNotEmpty) {
-      _avatarId = storedAvatar.trim();
+    // Expired trial/season themes revert to the owned default (volt).
+    _revertIneligibleTheme();
+    try {
+      audioGateway.updateSettings(_state.settings);
+    } catch (e, st) {
+      debugPrint('[AudioGateway Settings FAILED] $e\n$st');
     }
-    audioGateway.updateSettings(_state.settings);
     _loaded = true;
     notifyListeners();
+    // Auto-restore on launch so a reinstall / cleared-data purchase is
+    // re-applied from Play even before the user taps Restore. Held
+    // unawaited: restore batches arrive async on purchaseStream.
+    // (Theme-expiry reversion on load is included here because it
+    // must run before first frame; see _revertIneligibleTheme.)
+    if (!kIsWeb) {
+      unawaited(restorePurchases());
+    }
+  }
+
+  /// If the active optic is a trial/season theme whose entitlement has
+  /// expired, revert to 'volt' (always owned) and persist.
+  void _revertIneligibleTheme() {
+    final activeId = _state.activeThemeId;
+    if (activeId == 'volt' || _themeIsEligible(activeId)) return;
+    _state = _state.copyWith(activeThemeId: 'volt');
+    unawaited(_save());
+  }
+
+  bool _themeIsEligible(String themeId) {
+    if (_state.hasAllThemes) return true;
+    final now = DateTime.now();
+    if (_state.isTrialActiveFor(themeId, now)) return true;
+    switch (themeId) {
+      case 'volt':
+      case 'cyan':
+      case 'gold':
+      case 'violet':
+      case 'crimson':
+        final unlockXp = const {
+          'volt': 0,
+          'cyan': 500,
+          'gold': 1000,
+          'violet': 2500,
+          'crimson': 5000,
+        }[themeId];
+        return unlockXp != null && _state.xp >= unlockXp;
+      case 'solaris':
+      case 'chronos':
+        return _state.isSeasonPassActive(now);
+      case 'ice':
+        return false; // trial-only (trial check above already ran)
+      default:
+        return false;
+    }
+  }
+
+  Future<void> _applyConfirmedPurchase(String productId) async {
+    _state = applyPurchase(_state, productId, DateTime.now().toUtc());
+    await _save();
+  }
+
+  Future<void> _applyConfirmedRestore(List<String> productIds) async {
+    if (productIds.isEmpty) return;
+    _state = applyRestore(_state, productIds, DateTime.now());
+    await _save();
   }
 
   Future<void> _save() async {
@@ -152,6 +265,10 @@ class AppController extends ChangeNotifier {
     if (gw is live_audio.LiveAudioGateway) {
       unawaited(gw.dispose());
     }
+    final bg = billingGateway;
+    if (bg is live_billing.PlayBillingGateway) {
+      unawaited(bg.dispose());
+    }
     super.dispose();
   }
 
@@ -185,10 +302,17 @@ class AppController extends ChangeNotifier {
     bool Function(RunSnapshot)? caseCheck
   }) runConfig({required bool isCaseRun}) {
     final daily = isCaseRun ? todaysCase : null;
+    // Consume the one-shot daily double when a run actually starts
+    // with it (this method is called once per run start, including
+    // RUN AGAIN replays), so it can never become a permanent 2x.
+    final armedDouble = _state.dailyDoubleNextRun;
+    if (armedDouble) {
+      _state = _state.copyWith(dailyDoubleNextRun: false);
+      unawaited(_save());
+    }
     return (
       shields: _state.shieldCount,
-      multiplier: (_state.isSeasonPassActive(DateTime.now()) ||
-              _state.dailyDoubleNextRun)
+      multiplier: (_state.isSeasonPassActive(DateTime.now()) || armedDouble)
           ? 2
           : 1,
       speedOffset: _state.speedOffset,
@@ -306,23 +430,44 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
-  /// Restore: Phase 2 NoOp gateway reports nothing, so this only
-  /// re-applies currently-known entitlements (idempotent).
+  bool _purchaseInFlight = false;
+
+  /// Start a Play purchase. In release the entitlement is applied when
+  /// Play confirms via purchaseStream (see _applyConfirmedPurchase,
+  /// wired in load()); the debug fallback below keeps local testing
+  /// working where IAP is unavailable.
   Future<void> purchase(String productId) async {
-    await billingGateway.purchase(productId);
-    if (kDebugMode) {
-      final now = DateTime.now().toUtc();
-      _state = applyPurchase(_state, productId, now);
-      await _save();
+    if (_purchaseInFlight) return;
+    _purchaseInFlight = true;
+    try {
+      await billingGateway.purchase(productId);
+      if (kDebugMode) {
+        final now = DateTime.now().toUtc();
+        _state = applyPurchase(_state, productId, now);
+        await _save();
+      }
+    } finally {
+      _purchaseInFlight = false;
     }
   }
 
+  /// Restore: re-apply everything Play reports as owned, unioned with
+  /// locally-known entitlements (idempotent; NoOp/web reports nothing
+  /// new, so local flags simply re-apply).
   Future<void> restorePurchases() async {
-    await billingGateway.restorePurchases();
-    final active = <String>[
+    final local = <String>{
       if (_state.directorsAccess) 'directors_access',
       if (_state.removeAds) 'remove_ads',
-    ];
+      if (_state.seasonPassExpiry != null &&
+          _state.isSeasonPassActive(DateTime.now()))
+        'season_pass',
+    };
+    await billingGateway.restorePurchases();
+    final active = <String>{...local};
+    final gateway = billingGateway;
+    if (gateway is live_billing.PlayBillingGateway) {
+      active.addAll(gateway.restoredProductIds);
+    }
     _state = applyRestore(_state, active, DateTime.now());
     await _save();
   }

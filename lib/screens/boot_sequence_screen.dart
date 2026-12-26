@@ -77,13 +77,23 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
     }
   }
 
+  bool _transitionInProgress = false;
+
   void _transitionToLoadingOrMain() async {
+    if (_transitionInProgress) return;
+    _transitionInProgress = true;
     _skipTimer?.cancel();
     _autoAdvanceTimer?.cancel();
     // Check consent gate (hasSeenTraining / terms accepted)
     if (!widget.controller.state.hasSeenTraining) {
       final accepted = await _showConsentDialog();
-      if (!accepted) return;
+      if (!accepted) {
+        // Declined (or dismissed): do NOT persist consent, do NOT
+        // advance. Reset so a later tap can re-offer the dialog.
+        _transitionInProgress = false;
+        return;
+      }
+      // Persist only on explicit ACCEPT.
       await widget.controller.markTrainingSeen();
     }
 
@@ -132,10 +142,14 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
   }
 
   Future<bool> _showConsentDialog() async {
-    return await showDialog<bool>(
+    final accepted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => PopScope(
+        // Back button / predictive-back must not dismiss consent as
+        // an implicit accept.
+        canPop: false,
+        child: AlertDialog(
         backgroundColor: AppColors.surface,
         title: const Text('OPTICAL CONSENT & TELEMETRY'),
         content: Column(
@@ -167,15 +181,21 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
             ),
           ],
         ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('ACCEPT & PROCEED'),
-          ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('DECLINE'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('ACCEPT & PROCEED'),
+            ),
+          ],
+        ),
       ),
-    ) ??
-        true;
+    );
+    // Null (dismissed by any route) is NOT consent.
+    return accepted ?? false;
   }
 
   @override

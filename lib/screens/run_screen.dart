@@ -29,8 +29,10 @@ class RunScreen extends StatefulWidget {
 }
 
 class _RunScreenState extends State<RunScreen> {
-  late final RunEngine _engine;
-  late final int _runMultiplier;
+  // Mutable (not final): RUN AGAIN builds a fresh engine so a newly
+  // armed daily-double / changed entitlements apply to the replay.
+  late RunEngine _engine;
+  int _runMultiplier = 1;
   TunnelState _tunnelState = TunnelState.idle;
   int _stimulusIndex = 0;
   int _runToken = 0;
@@ -174,6 +176,19 @@ class _RunScreenState extends State<RunScreen> {
       Navigator.of(context).pop(true);
     } else if (action == DebriefAction.runAgain) {
       _finishing = false;
+      // Recompute config for the replay: consume a just-armed daily
+      // double (set when the finished run cleared the case) and pick
+      // up current shields/multiplier instead of reusing stale finals.
+      final config =
+          widget.controller.runConfig(isCaseRun: widget.isCaseRun);
+      _runMultiplier = config.multiplier;
+      _engine = RunEngine(
+        startingShields: config.shields,
+        xpMultiplier: config.multiplier,
+        rankSpeedOffset: config.speedOffset,
+        isCaseRun: config.isCaseRun,
+        caseCheck: config.caseCheck,
+      );
       _playRound(_engine.start());
     } else {
       Navigator.of(context).pop(false);

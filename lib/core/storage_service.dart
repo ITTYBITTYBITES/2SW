@@ -48,9 +48,16 @@ class FileStorageService implements StorageService {
 const String gameStateKey = 'game_state.json';
 
 Future<GameState> loadGameState(StorageService storage) async {
-  final raw = await storage.read(gameStateKey);
-  if (raw == null || raw.isEmpty) return const GameState();
-  return GameState.decode(raw);
+  try {
+    final raw = await storage.read(gameStateKey);
+    if (raw == null || raw.isEmpty) return const GameState();
+    return GameState.decode(raw);
+  } catch (_) {
+    // Corrupt/truncated save (e.g. a non-atomic write interrupted
+    // mid-flush): fall back to a fresh state instead of crashing
+    // before first frame. The next successful save overwrites it.
+    return const GameState();
+  }
 }
 
 Future<void> saveGameState(StorageService storage, GameState state) =>
