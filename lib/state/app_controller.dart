@@ -40,11 +40,11 @@ class AppController extends ChangeNotifier {
   /// be swapped for its NoOp counterpart instead of blocking launch.
   AdGateway adGateway = kIsWeb ? NoOpAdGateway() : live_ads.AdMobGateway();
   BillingGateway billingGateway =
-      kIsWeb ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
+  kIsWeb ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
   LeaderboardGateway leaderboardGateway =
-      kIsWeb ? NoOpLeaderboardGateway() : live_lb.PlayGamesLeaderboardGateway();
+  kIsWeb ? NoOpLeaderboardGateway() : live_lb.PlayGamesLeaderboardGateway();
   final AudioGateway audioGateway =
-      kIsWeb ? NoOpAudioGateway() : live_audio.LiveAudioGateway();
+  kIsWeb ? NoOpAudioGateway() : live_audio.LiveAudioGateway();
 
   final PackEngine _packEngine = PackEngine(catalog: RosterCatalog.starter);
   StorageService? _storage;
@@ -57,7 +57,7 @@ class AppController extends ChangeNotifier {
   /// allows one callsign change per UTC day.
   bool get callsignChangedToday =>
       _callsignChangedDay != null &&
-      _callsignChangedDay == utcDayKey(DateTime.now());
+          _callsignChangedDay == utcDayKey(DateTime.now());
 
   // Controller-side persisted day markers (no GameState schema change):
   // last completed-run day (return streak / comeback), daily-pack day,
@@ -203,7 +203,7 @@ class AppController extends ChangeNotifier {
       _state = const GameState();
       _storage ??= MemoryStorageService();
       _startupNotice ??=
-          'Saved progress could not be loaded. Starting fresh this session.';
+      'Saved progress could not be loaded. Starting fresh this session.';
     }
     // Expired trial/season themes revert to the owned default (volt).
     _revertIneligibleTheme();
@@ -365,11 +365,11 @@ class AppController extends ChangeNotifier {
 
   /// Config for a new RunEngine. Case runs evaluate the daily case.
   ({
-    int shields,
-    int multiplier,
-    double speedOffset,
-    bool isCaseRun,
-    bool Function(RunSnapshot)? caseCheck
+  int shields,
+  int multiplier,
+  double speedOffset,
+  bool isCaseRun,
+  bool Function(RunSnapshot)? caseCheck
   }) runConfig({required bool isCaseRun}) {
     final daily = isCaseRun ? todaysCase : null;
     // Consume the one-shot daily double when a run actually starts
@@ -381,13 +381,13 @@ class AppController extends ChangeNotifier {
       unawaited(_save());
     }
     return (
-      shields: _state.shieldCount,
-      multiplier: (_state.isSeasonPassActive(DateTime.now()) || armedDouble)
-          ? 2
-          : 1,
-      speedOffset: _state.speedOffset,
-      isCaseRun: isCaseRun,
-      caseCheck: daily?.evaluate,
+    shields: _state.shieldCount,
+    multiplier: (_state.isSeasonPassActive(DateTime.now()) || armedDouble)
+        ? 2
+        : 1,
+    speedOffset: _state.speedOffset,
+    isCaseRun: isCaseRun,
+    caseCheck: daily?.evaluate,
     );
   }
 
@@ -466,7 +466,7 @@ class AppController extends ChangeNotifier {
         _state = _state.copyWith(
           coins: _state.coins + cadenceReward[1],
           activePaletteId:
-              streakDays == 7 ? 'return_signal' : _state.activePaletteId,
+          streakDays == 7 ? 'return_signal' : _state.activePaletteId,
           activeFrameId: streakDays == 14
               ? 'seven_day'
               : (streakDays == 30 ? 'thirty_day' : _state.activeFrameId),
@@ -557,28 +557,28 @@ class AppController extends ChangeNotifier {
       title: result.caseCleared
           ? '${todaysCase.id} CLEARED'
           : (rankedUp
-              ? '${_state.clearance.name} REACHED'
-              : (comeback ? 'WELCOME BACK' : 'PACK EARNED')),
+          ? '${_state.clearance.name} REACHED'
+          : (comeback ? 'WELCOME BACK' : 'PACK EARNED')),
       subtitle: result.caseCleared
           ? 'Daily case complete. Next run: 2× XP.'
           : (rankedUp
-              ? 'Clearance: ${_state.clearance.name} · ${_state.clearanceInfo.division}'
-              : (comeback
-                  ? 'Comeback gift: pack + 100 XP. Return streak: $streakDays days.'
-                  : (cadenceGranted
-                      ? 'Return streak: $streakDays days.'
-                      : 'Depth tier reached.'))),
+          ? 'Clearance: ${_state.clearance.name} · ${_state.clearanceInfo.division}'
+          : (comeback
+          ? 'Comeback gift: pack + 100 XP. Return streak: $streakDays days.'
+          : (cadenceGranted
+          ? 'Return streak: $streakDays days.'
+          : 'Depth tier reached.'))),
       headerLabel: pack != null ? 'REWARD BRIEFCASE' : 'CLASSIFIED ENVELOPE',
       artworkKey: pack != null ? 'crate_reward' : 'envelope_classified',
       categoryLabel: result.caseCleared
           ? 'DAILY CASE'
           : (pack != null
-              ? pack.source.name.toUpperCase()
-              : (comeback
-                  ? 'COMEBACK'
-                  : (cadenceGranted ? 'RETURN STREAK' : 'RANK UP'))),
+          ? pack.source.name.toUpperCase()
+          : (comeback
+          ? 'COMEBACK'
+          : (cadenceGranted ? 'RETURN STREAK' : 'RANK UP'))),
       xpReward:
-          result.xpEarned + (result.caseCleared ? 250 : 0) + milestoneXp,
+      result.xpEarned + (result.caseCleared ? 250 : 0) + milestoneXp,
       nextRunDoubleArmed: result.caseCleared,
       // CASE ACE seal is earned at 7 clears (core stamp rule) — only
       // show it then, not on every case clear.
@@ -589,7 +589,7 @@ class AppController extends ChangeNotifier {
           ? 'SEVEN-DAY WITNESS'
           : (cadenceGranted && streakDays == 30 ? 'THIRTY-DAY WITNESS' : null),
       paletteName:
-          cadenceGranted && streakDays == 7 ? 'RETURN SIGNAL' : null,
+      cadenceGranted && streakDays == 7 ? 'RETURN SIGNAL' : null,
       pack: pack,
       coinsEarned: coinsGranted + (pack?.coinsGained ?? 0),
       setName: packedOp?.name,
@@ -601,9 +601,6 @@ class AppController extends ChangeNotifier {
     const tiers = [10, 15, 20, 25, 30, 40, 50];
     return tiers.where((t) => before < t && after >= t).toList();
   }
-
-  bool _crossedDepthTier(int before, int after) =>
-      _tiersBetween(before, after).isNotEmpty;
 
   DateTime _dayUtc(String dayKey) => DateTime.parse('${dayKey}T00:00:00Z');
 
@@ -755,7 +752,7 @@ class AppController extends ChangeNotifier {
       coinsEarned: pack.coinsGained,
       setName: op?.name,
       setCompletionAfter:
-          RosterCatalog.starter.setCompletion(_state, pack.outfit.operativeId),
+      RosterCatalog.starter.setCompletion(_state, pack.outfit.operativeId),
     );
   }
 
