@@ -1,6 +1,7 @@
 // Phase 2/3: Tunnel Hub (docs/01 §2). One tap to play.
 // Keeps 3-tab bottom bar intact; top-bar portrait button opens Identity sheet.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/audio_service.dart';
@@ -31,7 +32,7 @@ class HubScreen extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final state = controller.state;
-        final theme = opticById(state.activeThemeId);
+        final theme = opticById(controller.effectiveThemeId);
         final clearance = state.clearanceInfo;
         final crateClaimed = state.lastCrateClaim ==
             DateTime.now().toUtc().toIso8601String().substring(0, 10);
@@ -238,7 +239,11 @@ class HubScreen extends StatelessWidget {
                               vertical: AppSpacing.s12,
                             ),
                           ),
-                          onPressed: () async {
+                          // No rewarded ads on web: disable rather than
+                          // offer a control that always fails.
+                          onPressed: kIsWeb
+                              ? null
+                              : () async {
                             final alreadyClaimedNow =
                                 controller.state.lastCrateClaim ==
                                     DateTime.now()
@@ -295,9 +300,11 @@ class HubScreen extends StatelessWidget {
                               ),
                               const SizedBox(width: AppSpacing.s8),
                               Text(
-                                crateClaimed
-                                    ? 'REWARD CRATE · CLAIMED TODAY'
-                                    : 'REWARD CRATE · READY',
+                                kIsWeb
+                                    ? 'REWARD CRATE · ANDROID APP ONLY'
+                                    : (crateClaimed
+                                        ? 'REWARD CRATE · CLAIMED TODAY'
+                                        : 'REWARD CRATE · READY'),
                                 style: TextStyle(
                                   color: crateClaimed
                                       ? AppColors.textSecondary

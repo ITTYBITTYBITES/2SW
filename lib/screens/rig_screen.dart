@@ -6,7 +6,9 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../core/app_config.dart';
 import '../core/billing_service.dart';
 import '../core/game_state.dart';
 import '../core/roster_catalog.dart';
@@ -28,12 +30,45 @@ class _RigScreenState extends State<RigScreen> {
   final ScrollController _scrollController = ScrollController();
   CatalogSort _sort = CatalogSort.setCompletion;
   String _filter = 'all'; // all | unlocked | missing
+  List<StoreProductDetails> _productDetails = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrices();
+  }
 
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
   }
+
+  /// Runtime Play prices only — never the hardcoded anchor labels.
+  Future<void> _loadPrices() async {
+    try {
+      final details = await widget.controller.billingGateway.queryProducts();
+      if (!mounted) return;
+      setState(() => _productDetails = details);
+    } catch (_) {
+      // Keep empty: rows hide the price and disable BUY.
+    }
+  }
+
+  String? _priceFor(String productId) {
+    for (final details in _productDetails) {
+      if (details.id == productId && details.priceLabel.isNotEmpty) {
+        return details.priceLabel;
+      }
+    }
+    return null;
+  }
+
+  String _filterLabel(String filter) => switch (filter) {
+        'unlocked' => 'OWNED',
+        'missing' => 'MISSING',
+        _ => 'ALL',
+      };
 
   bool _themeEligible(OpticTheme theme, GameState state) {
     if (state.hasAllThemes ||
@@ -124,7 +159,24 @@ class _RigScreenState extends State<RigScreen> {
                               'Play the full Locker on Google Play.'),
                           const SizedBox(height: AppSpacing.s12),
                           FilledButton(
-                            onPressed: () {},
+                            onPressed: () async {
+                              final uri = Uri.parse(
+                                'https://play.google.com/store/apps/details'
+                                '?id=${AppConfig.packageName}',
+                              );
+                              final launched = await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                              if (!launched && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                        'Could not open Google Play listing.'),
+                                  ),
+                                );
+                              }
+                            },
                             child: const Text('GET IT ON GOOGLE PLAY'),
                           ),
                         ],
@@ -134,14 +186,18 @@ class _RigScreenState extends State<RigScreen> {
                     for (final product in BillingCatalog.products)
                       _ProductRow(
                         product: product,
-                        owned: switch (product.id) {
-                          'directors_access' => state.directorsAccess,
-                          'remove_ads' => state.removeAds,
-                          'season_pass' =>
-                            state.isSeasonPassActive(DateTime.now()),
-                          _ => false,
-                        },
-                        canBuy: state.canSell(product.id),
+                        // Director's Access owns/includes all three.
+                        owned: state.directorsAccess ||
+                            switch (product.id) {
+                              'directors_access' => state.directorsAccess,
+                              'remove_ads' => state.removeAds,
+                              'season_pass' =>
+                                state.isSeasonPassActive(DateTime.now()),
+                              _ => false,
+                            },
+                        priceLabel: _priceFor(product.id),
+                        canBuy: state.canSell(product.id) &&
+                            _priceFor(product.id) != null,
                         onBuy: () async {
                           await widget.controller.purchase(product.id);
                           if (!context.mounted) return;
@@ -183,7 +239,8 @@ class _RigScreenState extends State<RigScreen> {
                     runSpacing: AppSpacing.s12,
                     children: opticThemes.map((theme) {
                       final eligible = _themeEligible(theme, state);
-                      final selected = state.activeThemeId == theme.id;
+                      final selected =
+                          widget.controller.effectiveThemeId == theme.id;
                       final swatchPath =
                           AssetResolver.resolveLensSwatch(theme.id);
                       return SizedBox(
@@ -282,7 +339,8 @@ class _RigScreenState extends State<RigScreen> {
                                 ],
                               ),
                             ),
-                            if (!eligible &&
+                            if (!kIsWeb &&
+                                !eligible &&
                                 (theme.seasonOnly || theme.unlockXp > 0))
                               TextButton(
                                 style: TextButton.styleFrom(
@@ -398,7 +456,7 @@ class _RigScreenState extends State<RigScreen> {
                   ),
                   const SizedBox(height: AppSpacing.s8),
                   Text(
-                    'FILTER: ${_filter.toUpperCase()} (${operatives.length}/${catalog.operatives.length} SETS) · SORT: ${_sort.name.toUpperCase()}',
+                    'FILTER: ${_filterLabel(_filter)} (${operatives.length}/${catalog.operatives.length} SETS) · SORT: ${_sort.name.toUpperCase()}',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
@@ -417,7 +475,7 @@ class _RigScreenState extends State<RigScreen> {
                         border: Border.all(color: AppColors.hairline, width: 1),
                       ),
                       child: Text(
-                        'NO OPERATIVES MATCH "${_filter.toUpperCase()}".',
+                        'NO OPERATIVES MATCH "${_filterLabel(_filter)}".',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     )
@@ -454,12 +512,17 @@ class _ProductRow extends StatelessWidget {
   final StoreProduct product;
   final bool owned;
   final bool canBuy;
+
+  /// Runtime Play price label; null when the store query failed, in
+  /// which case the price is hidden and BUY is disabled.
+  final String? priceLabel;
   final VoidCallback onBuy;
 
   const _ProductRow({
     required this.product,
     required this.owned,
     required this.canBuy,
+    required this.priceLabel,
     required this.onBuy,
   });
 
@@ -468,6 +531,8 @@ class _ProductRow extends StatelessWidget {
     if (!canBuy) return 'INCLUDED WITH DIRECTOR';
     return 'BUY';
   }
+
+  bool get _buyEnabled => !owned && canBuy && priceLabel != null;
 
   @override
   Widget build(BuildContext context) {
@@ -493,14 +558,21 @@ class _ProductRow extends StatelessWidget {
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w800)),
                 const SizedBox(height: AppSpacing.s4),
-                Text(product.anchorLabel,
-                    style: Theme.of(context).textTheme.bodyMedium),
+                // Runtime price only; never the hardcoded anchor.
+                Text(
+                  priceLabel ?? 'Price unavailable',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: priceLabel == null
+                            ? AppColors.textSecondary
+                            : null,
+                      ),
+                ),
               ],
             ),
           ),
           const SizedBox(width: AppSpacing.s8),
           FilledButton(
-            onPressed: owned || !canBuy ? null : onBuy,
+            onPressed: _buyEnabled ? onBuy : null,
             child: Text(_status),
           ),
         ],
@@ -645,6 +717,10 @@ class _OperativeRow extends StatelessWidget {
                           ? '${outfit.coinCost} COINS'
                           : 'PACK'));
               return ChoiceChip(
+                // Visible equipped checkmark + volt label/border on the
+                // dark chip surface (never a bare pill with no label).
+                showCheckmark: true,
+                checkmarkColor: AppColors.volt,
                 label: Text(
                   '${outfit.name} · ${outfit.rarity.name.toUpperCase()} · $statusTag',
                   style: TextStyle(

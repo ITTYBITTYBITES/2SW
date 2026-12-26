@@ -216,7 +216,7 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF090B0E),
+      backgroundColor: AppColors.canvas,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _onTap,
@@ -335,23 +335,29 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'TACTICAL STIMULUS CALIBRATION // 2.0s',
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.volt,
+                      Expanded(
+                        child: Text(
+                          'TACTICAL STIMULUS CALIBRATION // 2.0s',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.volt,
+                          ),
                         ),
                       ),
-                      if (_canSkipSponsor)
+                      if (_canSkipSponsor) ...[
+                        const SizedBox(width: AppSpacing.s8),
                         Text(
                           'TAP TO SKIP ▶',
+                          maxLines: 1,
                           style: TextStyle(
                               fontSize: 11, color: AppColors.textSecondary),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: AppSpacing.s8),

@@ -217,8 +217,40 @@ class _RunScreenState extends State<RunScreen> {
     }
   }
 
-  void _onExit() {
-    if (_finishing) return;
+  bool _exitConfirming = false;
+
+  Future<void> _onExit() async {
+    if (_finishing || _exitConfirming) return;
+    // Docs/01 §3: confirm before abandoning a progressed run that has
+    // already lost shields.
+    if (_engine.depth > 1 && _engine.shieldsLost > 0) {
+      _exitConfirming = true;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text('ABANDON RUN?'),
+          content: Text(
+            'You are at depth ${_engine.depth} and have lost '
+            '${_engine.shieldsLost} shield${_engine.shieldsLost == 1 ? '' : 's'}. '
+            'Exiting ends the run now (stats are banked).',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('STAY'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('ABANDON RUN'),
+            ),
+          ],
+        ),
+      );
+      _exitConfirming = false;
+      if (confirmed != true || !mounted) return;
+    }
     _runToken++;
     if (_engine.state != RunState.idle && _engine.state != RunState.over) {
       _engine.exitRun();
@@ -230,8 +262,7 @@ class _RunScreenState extends State<RunScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = widget.controller.state;
-    final theme = opticById(state.activeThemeId);
+    final theme = opticById(widget.controller.effectiveThemeId);
     final round = _engine.currentRound;
     final depth = round?.depth ?? _engine.depth;
     final speedFactor = (depth / 30).clamp(0.2, 1.0);
@@ -253,6 +284,14 @@ class _RunScreenState extends State<RunScreen> {
             theme: theme,
           ),
           SafeArea(
+            // Scroll fallback for short/narrow screens: content can
+            // exceed the viewport height instead of overflowing.
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints:
+                      BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IntrinsicHeight(
             child: Column(
               children: [
                 // HUD: EXIT · DEPTH · DISTRICT · SHIELDS · XP
@@ -265,27 +304,42 @@ class _RunScreenState extends State<RunScreen> {
                         onPressed: _onExit,
                         child: const Text('← EXIT'),
                       ),
-                      const Spacer(),
-                      Column(
-                        children: [
-                          Text('DEPTH $depth · ${districtForDepth(depth)}',
-                              style: Theme.of(context).textTheme.labelLarge),
-                          Text(
-                            List.generate(_engine.shields, (_) => '♥')
-                                    .join(' ') +
-                                List.generate(
-                                    (_engine.startingShields - _engine.shields),
-                                    (_) => '♡').join(' '),
-                            style: TextStyle(
-                                color: AppColors.crimson, fontSize: 16),
-                          ),
-                        ],
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text(
+                              'DEPTH $depth · ${districtForDepth(depth)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.labelLarge,
+                            ),
+                            Text(
+                              List.generate(_engine.shields, (_) => '♥')
+                                      .join(' ') +
+                                  List.generate(
+                                      (_engine.startingShields -
+                                          _engine.shields),
+                                      (_) => '♡').join(' '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: AppColors.crimson, fontSize: 16),
+                            ),
+                          ],
+                        ),
                       ),
-                      const Spacer(),
-                      Text('+${_engine.xpEarned} XP',
+                      Flexible(
+                        child: Text(
+                          '+${_engine.xpEarned} XP',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
                           style: TextStyle(
                               color: AppColors.gold,
-                              fontWeight: FontWeight.w700)),
+                              fontWeight: FontWeight.w700),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -294,8 +348,11 @@ class _RunScreenState extends State<RunScreen> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
                     child: Text(
-                      'CASE ${widget.controller.todaysCase.id} — '
+                      // todaysCase.id already carries the "CASE #" prefix.
+                      '${widget.controller.todaysCase.id} — '
                       '${widget.controller.todaysCase.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
@@ -331,6 +388,10 @@ class _RunScreenState extends State<RunScreen> {
                   ),
                 const SizedBox(height: AppSpacing.s24),
               ],
+            ),
+                  ),
+                ),
+              ),
             ),
           ),
         ],

@@ -50,9 +50,22 @@ class AppController extends ChangeNotifier {
   StorageService? _storage;
   static const String _avatarKey = 'avatar_id.txt';
   String _avatarId = 'op_01';
+  static const String _callsignKey = 'callsign_changed_day.txt';
+  String? _callsignChangedDay;
+
+  /// True once the callsign was changed today (UTC) — docs/02 §1
+  /// allows one callsign change per UTC day.
+  bool get callsignChangedToday =>
+      _callsignChangedDay != null &&
+      _callsignChangedDay == utcDayKey(DateTime.now());
 
   GameState get state => _state;
   bool get loaded => _loaded;
+
+  /// Active optic after expiry reversion: an expired trial/season
+  /// theme renders as the always-owned 'volt' instead of leaking.
+  String get effectiveThemeId =>
+      _themeIsEligible(_state.activeThemeId) ? _state.activeThemeId : 'volt';
   String get avatarId => _avatarId;
   DailyCase get todaysCase => dailyCaseFor(DateTime.now());
   bool get dailyAvailable =>
@@ -133,6 +146,10 @@ class AppController extends ChangeNotifier {
       final storedAvatar = await _storage!.read(_avatarKey);
       if (storedAvatar != null && storedAvatar.trim().isNotEmpty) {
         _avatarId = storedAvatar.trim();
+      }
+      final storedCallsignDay = await _storage!.read(_callsignKey);
+      if (storedCallsignDay != null && storedCallsignDay.trim().isNotEmpty) {
+        _callsignChangedDay = storedCallsignDay.trim();
       }
     } catch (e, st) {
       // Corrupt/unreadable save must not brick launch: start fresh for
@@ -215,11 +232,19 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateCallsign(String value) async {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty || trimmed.length > 16) return;
-    _state = _state.copyWith(callsign: trimmed.toUpperCase());
+  /// Docs/02 §1: 3–16 chars, letters/digits/underscore only, once per
+  /// UTC day. Returns false (no state change) when any rule fails.
+  Future<bool> updateCallsign(String value) async {
+    final trimmed = value.trim().toUpperCase();
+    if (trimmed.length < 3 || trimmed.length > 16) return false;
+    if (!RegExp(r'^[A-Z0-9_]+$').hasMatch(trimmed)) return false;
+    if (callsignChangedToday) return false;
+    final today = utcDayKey(DateTime.now());
+    _state = _state.copyWith(callsign: trimmed);
+    _callsignChangedDay = today;
+    await _storage?.write(_callsignKey, today);
     await _save();
+    return true;
   }
 
   Future<void> updateAffinity(Affinity affinity) async {
@@ -385,7 +410,10 @@ class AppController extends ChangeNotifier {
           : (pack != null ? pack.source.name.toUpperCase() : 'RANK UP'),
       xpReward: result.xpEarned + (result.caseCleared ? 250 : 0),
       nextRunDoubleArmed: result.caseCleared,
-      stampName: result.caseCleared ? 'CASE ACE' : null,
+      // CASE ACE seal is earned at 7 clears (core stamp rule) — only
+      // show it then, not on every case clear.
+      stampName:
+          (result.caseCleared && _state.casesCleared >= 7) ? 'CASE ACE' : null,
       pack: pack,
       coinsEarned: pack?.coinsGained ?? 0,
       setName: packedOp?.name,
@@ -404,24 +432,34 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
+  bool _crateClaiming = false;
+
   /// Reward Crate: Director free once/day; everyone else via gateway
   /// (Phase 2 NoOp returns false, so the crate stays locked).
+  /// In-flight guard: lastCrateClaim is only stamped after the awaited
+  /// ad, so a double-tap could otherwise double-grant.
   Future<bool> claimCrate() async {
-    final today = utcDayKey(DateTime.now());
-    if (_state.lastCrateClaim == today) return false;
-    if (_state.directorsAccess) {
-      _state = _state.copyWith(
-        xp: _state.xp + 250,
-        lastCrateClaim: today,
-      );
+    if (_crateClaiming) return false;
+    _crateClaiming = true;
+    try {
+      final today = utcDayKey(DateTime.now());
+      if (_state.lastCrateClaim == today) return false;
+      if (_state.directorsAccess) {
+        _state = _state.copyWith(
+          xp: _state.xp + 250,
+          lastCrateClaim: today,
+        );
+        await _save();
+        return true;
+      }
+      final earned = await adGateway.showRewarded(RewardedSurface.crate);
+      if (!earned) return false;
+      _state = _state.copyWith(xp: _state.xp + 250, lastCrateClaim: today);
       await _save();
       return true;
+    } finally {
+      _crateClaiming = false;
     }
-    final earned = await adGateway.showRewarded(RewardedSurface.crate);
-    if (!earned) return false;
-    _state = _state.copyWith(xp: _state.xp + 250, lastCrateClaim: today);
-    await _save();
-    return true;
   }
 
   /// Record a shown interstitial (only ever called after a true show).
@@ -496,15 +534,25 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  bool _trialInFlight = false;
+
   Future<bool> grantTrial(String themeId) async {
-    final earned = await adGateway.showRewarded(RewardedSurface.doubleXp);
-    if (!earned) return false;
-    final now = DateTime.now().toUtc();
-    final expiry = now.add(const Duration(hours: 24)).toIso8601String();
-    _state = _state.copyWith(
-      trials: {..._state.trials, themeId: expiry},
-    );
-    await _save();
-    return true;
+    if (_trialInFlight) return false;
+    _trialInFlight = true;
+    try {
+      // No rewarded ads on web (and no trials as a knock-on).
+      if (kIsWeb) return false;
+      final earned = await adGateway.showRewarded(RewardedSurface.doubleXp);
+      if (!earned) return false;
+      final now = DateTime.now().toUtc();
+      final expiry = now.add(const Duration(hours: 24)).toIso8601String();
+      _state = _state.copyWith(
+        trials: {..._state.trials, themeId: expiry},
+      );
+      await _save();
+      return true;
+    } finally {
+      _trialInFlight = false;
+    }
   }
 }

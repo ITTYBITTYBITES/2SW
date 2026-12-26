@@ -32,9 +32,13 @@ Future<bool> showBreachRepair(
           child: const Text('END RUN'),
         ),
         FilledButton(
-          onPressed: directors
-              ? () => Navigator.of(context).pop(true)
-              : () async {
+          // Web has no rewarded ads: disable instead of offering a
+          // repair that can never succeed (END RUN remains available).
+          onPressed: (!directors && kIsWeb)
+              ? null
+              : directors
+                  ? () => Navigator.of(context).pop(true)
+                  : () async {
                   // Phase 2: NoOp gateway returns false, so the modal
                   // stays open and the player chooses END RUN.
                   final earned = await controller.adGateway
@@ -49,7 +53,13 @@ Future<bool> showBreachRepair(
                     );
                   }
                 },
-          child: Text(directors ? 'CONTINUE — FREE' : 'WATCH TO REPAIR'),
+          child: Text(
+            directors
+                ? 'CONTINUE — FREE'
+                : (kIsWeb
+                    ? 'REPAIR ON ANDROID APP'
+                    : 'WATCH TO REPAIR'),
+          ),
         ),
       ],
     ),

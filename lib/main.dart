@@ -79,8 +79,9 @@ class _MainShellState extends State<MainShell> {
           RigScreen(controller: widget.controller),
         ],
       ),
-      bottomNavigationBar: SafeArea(
-        child: Column(
+      // No extra SafeArea here: Scaffold/NavigationBar already apply
+      // the bottom inset — wrapping doubled it.
+      bottomNavigationBar: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             BannerPlaceholder(isAdFree: widget.controller.state.isAdFree),
@@ -98,7 +99,6 @@ class _MainShellState extends State<MainShell> {
             ),
           ],
         ),
-      ),
     );
   }
 }
