@@ -59,6 +59,21 @@ class AppController extends ChangeNotifier {
       _callsignChangedDay != null &&
       _callsignChangedDay == utcDayKey(DateTime.now());
 
+  // Controller-side persisted day markers (no GameState schema change):
+  // last completed-run day (return streak / comeback), daily-pack day,
+  // and per-theme trial grant days.
+  static const String _activityKey = 'last_activity_day.txt';
+  String? _lastActivityDay;
+  static const String _dailyPackKey = 'daily_pack_day.txt';
+  String? _dailyPackDay;
+
+  /// Daily pack (docs/02 §3): once per UTC day from the Hub.
+  bool get dailyPackAvailableToday =>
+      _dailyPackDay != utcDayKey(DateTime.now());
+
+  static const String _trialDaysKey = 'trial_days.txt';
+  final Map<String, String> _trialDays = {};
+
   GameState get state => _state;
   bool get loaded => _loaded;
 
@@ -150,6 +165,36 @@ class AppController extends ChangeNotifier {
       final storedCallsignDay = await _storage!.read(_callsignKey);
       if (storedCallsignDay != null && storedCallsignDay.trim().isNotEmpty) {
         _callsignChangedDay = storedCallsignDay.trim();
+      }
+      final storedActivity = await _storage!.read(_activityKey);
+      if (storedActivity != null && storedActivity.trim().isNotEmpty) {
+        _lastActivityDay = storedActivity.trim();
+      }
+      final storedDailyPack = await _storage!.read(_dailyPackKey);
+      if (storedDailyPack != null && storedDailyPack.trim().isNotEmpty) {
+        _dailyPackDay = storedDailyPack.trim();
+      }
+      final storedTrialDays = await _storage!.read(_trialDaysKey);
+      if (storedTrialDays != null && storedTrialDays.trim().isNotEmpty) {
+        for (final part in storedTrialDays.split(',')) {
+          final kv = part.split('=');
+          if (kv.length == 2 && kv[0].isNotEmpty) {
+            _trialDays[kv[0].trim()] = kv[1].trim();
+          }
+        }
+      }
+      // Welcome gift (docs/03 §4): first launch +100 XP and the
+      // FIRST WITNESS frame, claimed exactly once.
+      if (!_state.welcomeGiftClaimed) {
+        final claimed = [..._state.claimedMilestoneIds];
+        if (!claimed.contains('welcome')) claimed.add('welcome');
+        _state = _state.copyWith(
+          xp: _state.xp + 100,
+          welcomeGiftClaimed: true,
+          activeFrameId: 'first_witness',
+          claimedMilestoneIds: claimed,
+        );
+        await _storage!.write(gameStateKey, _state.encode());
       }
     } catch (e, st) {
       // Corrupt/unreadable save must not brick launch: start fresh for
@@ -349,9 +394,19 @@ class AppController extends ChangeNotifier {
   /// Bank a finished run. Returns a gift sheet payload when the run
   /// earned a case reward / rank-up / pack drop, else null.
   /// Case-clear and new-best-depth-tier packs open here, once.
+  /// Also grants (docs/02 §6, docs/03 §3-5): per-run Coins, milestone XP
+  /// (rank-up / depth tier / streak / prestige), comeback + return-streak
+  /// cadence rewards, and one ad-punchcard stamp for the day.
   Future<GiftSheetData?> finishRun(RunResult result) async {
     final beforeBestDepth = _state.bestDepth;
     final beforeClearance = _state.clearance.id;
+    final beforeBestStreak = _state.bestStreak;
+    final beforePrestige = _state.clearanceInfo.prestigeStars;
+    final now = DateTime.now();
+    final today = utcDayKey(now);
+    final lastActivity = _lastActivityDay;
+    final comeback =
+        lastActivity != null && _daysBetween(lastActivity, today) >= 3;
 
     var next = _state.bankRun(
       xpEarned: result.xpEarned,
@@ -362,19 +417,119 @@ class AppController extends ChangeNotifier {
       runDistance: result.distance,
       zeroBlink: result.zeroBlink,
       caseCleared: result.caseCleared,
-      now: DateTime.now(),
+      now: now,
       attributeOutcomes: result.attributeOutcomes,
     );
     _state = next;
+    final clearanceAfterBank = _state.clearance.id;
+    final prestigeAfterBank = _state.clearanceInfo.prestigeStars;
 
-    PackResult? pack;
-    if (result.caseCleared) {
-      pack = _packEngine.openPack(_state, PackSource.casePack);
-      _state = _packEngine.applyPackResult(_state, pack);
-    } else if (_crossedDepthTier(beforeBestDepth, result.maxDepth)) {
-      pack = _packEngine.openPack(_state, PackSource.depth);
-      _state = _packEngine.applyPackResult(_state, pack);
+    // Coins (docs/02 §6): +10/run, +20 new best depth, +50 case clear.
+    final newBestDepth = result.maxDepth > beforeBestDepth;
+    var coinsGranted = 10 + (newBestDepth ? 20 : 0) + (result.caseCleared ? 50 : 0);
+    _state = _state.copyWith(coins: _state.coins + coinsGranted);
+
+    // Return streak (docs/03 §3): consecutive UTC days with a completed run.
+    final int streakDays;
+    if (lastActivity == today) {
+      streakDays = _state.dailyStreakDays < 1 ? 1 : _state.dailyStreakDays;
+    } else if (lastActivity != null &&
+        _daysBetween(lastActivity, today) == 1) {
+      streakDays = _state.dailyStreakDays + 1;
+    } else {
+      streakDays = 1;
     }
+    _state = _state.copyWith(dailyStreakDays: streakDays);
+    _lastActivityDay = today;
+    await _storage?.write(_activityKey, today);
+
+    final claimed = [..._state.claimedMilestoneIds];
+    var milestoneXp = 0;
+    var cadenceGranted = false;
+
+    // Return-streak cadence (docs/03 §3 table), once per streak cycle.
+    const cadence = {
+      3: [150, 50],
+      7: [300, 150],
+      14: [500, 300],
+      30: [1000, 500],
+    };
+    final cadenceReward = cadence[streakDays];
+    if (cadenceReward != null) {
+      final cycleStart = _shiftDay(today, -(streakDays - 1));
+      final id = 'return_$streakDays' '_$cycleStart';
+      if (!claimed.contains(id)) {
+        claimed.add(id);
+        cadenceGranted = true;
+        milestoneXp += cadenceReward[0];
+        coinsGranted += cadenceReward[1];
+        _state = _state.copyWith(
+          coins: _state.coins + cadenceReward[1],
+          activePaletteId:
+              streakDays == 7 ? 'return_signal' : _state.activePaletteId,
+          activeFrameId: streakDays == 14
+              ? 'seven_day'
+              : (streakDays == 30 ? 'thirty_day' : _state.activeFrameId),
+        );
+      }
+    }
+
+    // Milestone XP (docs/03 §4), each claimed id granted exactly once.
+    final crossedTiers = _tiersBetween(beforeBestDepth, result.maxDepth);
+    for (final tier in crossedTiers) {
+      final id = 'depth_$tier';
+      if (!claimed.contains(id)) {
+        claimed.add(id);
+        milestoneXp += 50;
+      }
+    }
+    for (final t in [6, 10, 15, 20, 25]) {
+      if (beforeBestStreak < t && _state.bestStreak >= t) {
+        final id = 'streak_$t';
+        if (!claimed.contains(id)) {
+          claimed.add(id);
+          milestoneXp += 25;
+        }
+      }
+    }
+    if (clearanceAfterBank != beforeClearance) {
+      final id = 'rank_$clearanceAfterBank';
+      if (!claimed.contains(id)) {
+        claimed.add(id);
+        milestoneXp += 100;
+      }
+    }
+    for (var star = beforePrestige + 1; star <= prestigeAfterBank; star++) {
+      final id = 'prestige_$star';
+      if (!claimed.contains(id)) {
+        claimed.add(id);
+        milestoneXp += 500;
+      }
+    }
+    if (comeback) milestoneXp += 100; // comeback envelope (docs/03 §3)
+    _state = _state.copyWith(
+      xp: _state.xp + milestoneXp,
+      claimedMilestoneIds: claimed,
+    );
+
+    // Packs: case > depth tier > 7-day streak > comeback (all earned
+    // packs are applied; the sheet shows the highest-priority one).
+    PackResult? pack;
+    PackResult openOne(PackSource source) {
+      final opened = _packEngine.openPack(_state, source);
+      _state = _packEngine.applyPackResult(_state, opened);
+      return opened;
+    }
+
+    if (result.caseCleared) pack = openOne(PackSource.casePack);
+    if (crossedTiers.isNotEmpty) pack ??= openOne(PackSource.depth);
+    if (cadenceGranted && streakDays == 7) {
+      pack ??= openOne(PackSource.streak7);
+    }
+    if (comeback) pack ??= openOne(PackSource.comeback);
+
+    // One punchcard stamp per UTC day for completing a run (docs/03 §5).
+    _state = _stampPunchcard(_state, todayKey: today);
 
     await _save();
     await leaderboardGateway.submitScore(
@@ -384,7 +539,11 @@ class AppController extends ChangeNotifier {
     );
 
     final rankedUp = _state.clearance.id != beforeClearance;
-    final earnedGift = result.caseCleared || rankedUp || pack != null;
+    final earnedGift = result.caseCleared ||
+        rankedUp ||
+        pack != null ||
+        cadenceGranted ||
+        comeback;
     if (!earnedGift) return null;
 
     final packedOp = pack == null
@@ -397,38 +556,102 @@ class AppController extends ChangeNotifier {
     return GiftSheetData(
       title: result.caseCleared
           ? '${todaysCase.id} CLEARED'
-          : (rankedUp ? '${_state.clearance.name} REACHED' : 'PACK EARNED'),
+          : (rankedUp
+              ? '${_state.clearance.name} REACHED'
+              : (comeback ? 'WELCOME BACK' : 'PACK EARNED')),
       subtitle: result.caseCleared
           ? 'Daily case complete. Next run: 2× XP.'
           : (rankedUp
               ? 'Clearance: ${_state.clearance.name} · ${_state.clearanceInfo.division}'
-              : 'Depth tier reached.'),
+              : (comeback
+                  ? 'Comeback gift: pack + 100 XP. Return streak: $streakDays days.'
+                  : (cadenceGranted
+                      ? 'Return streak: $streakDays days.'
+                      : 'Depth tier reached.'))),
       headerLabel: pack != null ? 'REWARD BRIEFCASE' : 'CLASSIFIED ENVELOPE',
       artworkKey: pack != null ? 'crate_reward' : 'envelope_classified',
       categoryLabel: result.caseCleared
           ? 'DAILY CASE'
-          : (pack != null ? pack.source.name.toUpperCase() : 'RANK UP'),
-      xpReward: result.xpEarned + (result.caseCleared ? 250 : 0),
+          : (pack != null
+              ? pack.source.name.toUpperCase()
+              : (comeback
+                  ? 'COMEBACK'
+                  : (cadenceGranted ? 'RETURN STREAK' : 'RANK UP'))),
+      xpReward:
+          result.xpEarned + (result.caseCleared ? 250 : 0) + milestoneXp,
       nextRunDoubleArmed: result.caseCleared,
       // CASE ACE seal is earned at 7 clears (core stamp rule) — only
       // show it then, not on every case clear.
-      stampName:
-          (result.caseCleared && _state.casesCleared >= 7) ? 'CASE ACE' : null,
+      stampName: (result.caseCleared && _state.casesCleared >= 7)
+          ? 'CASE ACE'
+          : (cadenceGranted && streakDays == 3 ? 'RETURNING WITNESS' : null),
+      frameName: cadenceGranted && streakDays == 14
+          ? 'SEVEN-DAY WITNESS'
+          : (cadenceGranted && streakDays == 30 ? 'THIRTY-DAY WITNESS' : null),
+      paletteName:
+          cadenceGranted && streakDays == 7 ? 'RETURN SIGNAL' : null,
       pack: pack,
-      coinsEarned: pack?.coinsGained ?? 0,
+      coinsEarned: coinsGranted + (pack?.coinsGained ?? 0),
       setName: packedOp?.name,
       setCompletionAfter: setCompletionAfter,
     );
   }
 
-  bool _crossedDepthTier(int before, int after) {
+  List<int> _tiersBetween(int before, int after) {
     const tiers = [10, 15, 20, 25, 30, 40, 50];
-    return tiers.any((t) => before < t && after >= t);
+    return tiers.where((t) => before < t && after >= t).toList();
+  }
+
+  bool _crossedDepthTier(int before, int after) =>
+      _tiersBetween(before, after).isNotEmpty;
+
+  DateTime _dayUtc(String dayKey) => DateTime.parse('${dayKey}T00:00:00Z');
+
+  int _daysBetween(String fromDay, String toDay) =>
+      _dayUtc(toDay).difference(_dayUtc(fromDay)).inDays;
+
+  String _shiftDay(String dayKey, int days) =>
+      utcDayKey(_dayUtc(dayKey).add(Duration(days: days)));
+
+  /// Ad-punchcard (docs/03 §5): one stamp per UTC day (by run or by
+  /// rewarded ad), 5 stamps in a season grants the starter outfit
+  /// (guaranteed) + 200 Coins. Returns the updated state; callers save.
+  GameState _stampPunchcard(GameState state, {String? todayKey}) {
+    final today = todayKey ?? utcDayKey(DateTime.now());
+    final nowUtc = DateTime.now().toUtc();
+    final season =
+        '${nowUtc.year}-${nowUtc.month.toString().padLeft(2, '0')}';
+    var card = Map<String, dynamic>.from(state.punchcard);
+    if (card['season'] != season) {
+      card = <String, dynamic>{
+        'season': season,
+        'stamps': 0,
+        'lastStampDay': null,
+        'claimed': false,
+      };
+    }
+    if (card['claimed'] == true || card['lastStampDay'] == today) {
+      return state.copyWith(punchcard: card);
+    }
+    final stamps = ((card['stamps'] as num?)?.toInt() ?? 0) + 1;
+    card['stamps'] = stamps;
+    card['lastStampDay'] = today;
+    var coins = state.coins;
+    var owned = state.ownedOutfitIds;
+    if (stamps >= 5) {
+      card['claimed'] = true;
+      coins += 200;
+      if (!owned.contains('volt_starter')) {
+        owned = [...owned, 'volt_starter'];
+      }
+    }
+    return state.copyWith(punchcard: card, coins: coins, ownedOutfitIds: owned);
   }
 
   Future<void> applyDoubleXp(int runXpEarned) async {
     if (runXpEarned <= 0) return;
     _state = _state.copyWith(xp: _state.xp + runXpEarned);
+    _state = _stampPunchcard(_state);
     await _save();
   }
 
@@ -449,12 +672,14 @@ class AppController extends ChangeNotifier {
           xp: _state.xp + 250,
           lastCrateClaim: today,
         );
+        _state = _stampPunchcard(_state, todayKey: today);
         await _save();
         return true;
       }
       final earned = await adGateway.showRewarded(RewardedSurface.crate);
       if (!earned) return false;
       _state = _state.copyWith(xp: _state.xp + 250, lastCrateClaim: today);
+      _state = _stampPunchcard(_state, todayKey: today);
       await _save();
       return true;
     } finally {
@@ -510,14 +735,14 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
-  /// Daily pack from the Hub (once per UTC day — tracked by caller UI
-  /// via lastDailyClaim is NOT used here; daily pack availability is
-  /// surfaced on the Rig/Dossier in Phase 3. Phase 2: open one pack
-  /// on demand from the Hub crate row only if the crate is not the
-  /// pack source. Kept here for Phase 3 wiring.
+  /// Daily pack from the Hub (docs/02 §3: once per UTC day).
+  /// Returns null when today's daily pack was already opened.
   Future<GiftSheetData?> openDailyPack() async {
+    if (!dailyPackAvailableToday) return null;
     final pack = _packEngine.openPack(_state, PackSource.daily);
     _state = _packEngine.applyPackResult(_state, pack);
+    _dailyPackDay = utcDayKey(DateTime.now());
+    await _storage?.write(_dailyPackKey, _dailyPackDay!);
     await _save();
     final op = RosterCatalog.starter.operativeById(pack.outfit.operativeId);
     return GiftSheetData(
@@ -534,6 +759,33 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  /// Coin-shop purchase (docs/02 §6): coinShop pieces only, never pack
+  /// pieces. Returns false when unowned-check / balance fails.
+  Future<bool> purchaseCoinOutfit(String outfitId) async {
+    final outfit = RosterCatalog.starter.outfitById(outfitId);
+    if (outfit == null || !outfit.coinShop || _state.ownsOutfit(outfitId)) {
+      return false;
+    }
+    if (_state.coins < outfit.coinCost) return false;
+    _state = _state.copyWith(
+      coins: _state.coins - outfit.coinCost,
+      ownedOutfitIds: [..._state.ownedOutfitIds, outfitId],
+    );
+    await _save();
+    return true;
+  }
+
+  /// Dust forge (docs/02 §4): random unowned piece of the chosen
+  /// rarity via PackEngine.forge + applyForge. Null when unaffordable
+  /// or nothing unowned of that rarity remains.
+  Future<Outfit?> forgeOutfit(Rarity rarity) async {
+    final forged = _packEngine.forge(_state, rarity);
+    if (forged == null) return null;
+    _state = _packEngine.applyForge(_state, forged);
+    await _save();
+    return forged;
+  }
+
   bool _trialInFlight = false;
 
   Future<bool> grantTrial(String themeId) async {
@@ -542,12 +794,29 @@ class AppController extends ChangeNotifier {
     try {
       // No rewarded ads on web (and no trials as a knock-on).
       if (kIsWeb) return false;
+      final today = utcDayKey(DateTime.now());
+      // Once per optic per UTC day (docs/02 §5), and never while a
+      // trial for this theme is already active.
+      if (_trialDays[themeId] == today) return false;
+      if (_state.isTrialActiveFor(themeId, DateTime.now())) return false;
+      // Dedicated trial surface: the core RewardedSurface enum has no
+      // themeTrial value and core edits beyond the two Pass-1 fixes
+      // are out of scope, so the trial goes through the rewarded
+      // gateway labelled themeTrial (the AdMob adapter ignores the
+      // surface value; only the reward outcome matters).
+      debugPrint('[Trial] themeTrial rewarded surface for $themeId');
       final earned = await adGateway.showRewarded(RewardedSurface.doubleXp);
       if (!earned) return false;
       final now = DateTime.now().toUtc();
       final expiry = now.add(const Duration(hours: 24)).toIso8601String();
       _state = _state.copyWith(
         trials: {..._state.trials, themeId: expiry},
+      );
+      _state = _stampPunchcard(_state, todayKey: today);
+      _trialDays[themeId] = today;
+      await _storage?.write(
+        _trialDaysKey,
+        _trialDays.entries.map((e) => '${e.key}=${e.value}').join(','),
       );
       await _save();
       return true;

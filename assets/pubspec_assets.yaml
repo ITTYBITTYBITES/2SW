@@ -1,9 +1,22 @@
-# Paste under `flutter:` in pubspec.yaml. Only these folders are bundled into the APK / Web build.
-# Deliberately NOT listed: art_reference/ (full-res optics, stimulus sheets), branding/, svg/, tools/, contact_sheet.png
-# Asset key = 'assets/' + manifest `path`. Load with Image.asset so base-href is respected on Web.
+# Paste under `flutter:` in pubspec.yaml. Mirrors the asset list in the
+# actual pubspec.yaml (kept in sync): branding icon + audio ARE bundled.
+# Deliberately NOT listed: art_reference/ (full-res optics, stimulus
+# sheets), svg/, tools/, contact_sheet.png, unused SFX files and
+# assets/audio/sfx/CC0_SOURCES.md (only the 6 used cues are declared).
+# Asset key = 'assets/' + manifest `path`. Load with Image.asset so
+# base-href is respected on Web.
 assets:
   - assets/manifest.json
+  - assets/branding/icon_play_512.png
   - assets/roster/
   - assets/seals/
   - assets/modals/
   - assets/swatches/
+  - assets/audio/
+  - assets/audio/bgm/
+  - assets/audio/sfx/click.ogg
+  - assets/audio/sfx/correct.ogg
+  - assets/audio/sfx/wrong.ogg
+  - assets/audio/sfx/breach.ogg
+  - assets/audio/sfx/caseCleared.ogg
+  - assets/audio/sfx/gift.ogg

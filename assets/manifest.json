@@ -10,7 +10,7 @@
     },
     "hasAlpha": false,
     "path": "branding/icon_play_512.png",
-    "bundled": false
+    "bundled": true
   },
   {
     "id": "feature_graphic_1024x500",

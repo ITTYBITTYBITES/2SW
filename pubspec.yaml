@@ -34,4 +34,12 @@ flutter:
     - assets/swatches/
     - assets/audio/
     - assets/audio/bgm/
-    - assets/audio/sfx/
+    # Only the 6 used AudioCues (ogg resolved first by LiveAudioGateway);
+    # listing files individually keeps unused SFX + CC0_SOURCES.md out
+    # of the APK instead of bundling the whole sfx/ directory.
+    - assets/audio/sfx/click.ogg
+    - assets/audio/sfx/correct.ogg
+    - assets/audio/sfx/wrong.ogg
+    - assets/audio/sfx/breach.ogg
+    - assets/audio/sfx/caseCleared.ogg
+    - assets/audio/sfx/gift.ogg

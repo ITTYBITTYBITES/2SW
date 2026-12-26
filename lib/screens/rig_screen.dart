@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/app_config.dart';
 import '../core/billing_service.dart';
 import '../core/game_state.dart';
+import '../core/pack_engine.dart';
 import '../core/roster_catalog.dart';
 import '../services/audio_service.dart';
 import '../state/app_controller.dart';
@@ -31,6 +32,7 @@ class _RigScreenState extends State<RigScreen> {
   CatalogSort _sort = CatalogSort.setCompletion;
   String _filter = 'all'; // all | unlocked | missing
   List<StoreProductDetails> _productDetails = const [];
+  Rarity _forgeRarity = Rarity.common;
 
   @override
   void initState() {
@@ -119,6 +121,14 @@ class _RigScreenState extends State<RigScreen> {
                 children: [
                   Text('SYSTEM RIG // ENTITLEMENTS',
                       style: Theme.of(context).textTheme.headlineLarge),
+                  const SizedBox(height: AppSpacing.s8),
+                  Text(
+                    'COINS: ${state.coins} · DUST: ${state.dust}',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: AppColors.gold,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
                   const SizedBox(height: AppSpacing.s16),
                   if (kDebugMode)
                     Padding(
@@ -370,6 +380,64 @@ class _RigScreenState extends State<RigScreen> {
                       );
                     }).toList(),
                   ),
+                  const SectionHeader('DUST FORGE'),
+                  Text(
+                    'DUST: ${state.dust} · Forge a random unowned piece of the chosen rarity.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                  const SizedBox(height: AppSpacing.s8),
+                  Wrap(
+                    spacing: AppSpacing.s8,
+                    runSpacing: AppSpacing.s4,
+                    children: Rarity.values.map((rarity) {
+                      final cost = PackEngine.forgeCostFor(rarity);
+                      return ChoiceChip(
+                        label: Text(
+                          '${rarity.name.toUpperCase()} · $cost DUST',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        selected: _forgeRarity == rarity,
+                        onSelected: (_) =>
+                            setState(() => _forgeRarity = rarity),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: AppSpacing.s8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: AppColors.cyan, width: 1),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.auto_fix_high, size: 18),
+                    label: Text(
+                      'FORGE ${ _forgeRarity.name.toUpperCase()} (${PackEngine.forgeCostFor(_forgeRarity)} DUST)',
+                    ),
+                    onPressed: state.dust <
+                            PackEngine.forgeCostFor(_forgeRarity)
+                        ? null
+                        : () async {
+                            final forged = await widget.controller
+                                .forgeOutfit(_forgeRarity);
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  forged == null
+                                      ? 'Forge failed — not enough Dust or nothing unowned.'
+                                      : 'Forged ${forged.name} (${forged.rarity.name.toUpperCase()})!',
+                                ),
+                              ),
+                            );
+                          },
+                  ),
                   const SectionHeader('ROSTER & COSMETICS'),
                   // Constrained filter controls inside viewport bounds (no horizontal overflow).
                   Row(
@@ -485,6 +553,20 @@ class _RigScreenState extends State<RigScreen> {
                         operative: operative,
                         state: state,
                         catalog: catalog,
+                        onBuyCoinOutfit: (outfit) async {
+                          final bought = await widget.controller
+                              .purchaseCoinOutfit(outfit.id);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                bought
+                                    ? 'Purchased ${outfit.name} for ${outfit.coinCost} Coins!'
+                                    : 'Need ${outfit.coinCost} Coins (have ${widget.controller.state.coins}).',
+                              ),
+                            ),
+                          );
+                        },
                         onEquip: (outfitId, outfitName) async {
                           await widget.controller
                               .equipOutfit(operative.id, outfitId);
@@ -586,12 +668,14 @@ class _OperativeRow extends StatelessWidget {
   final GameState state;
   final RosterCatalog catalog;
   final void Function(String outfitId, String outfitName) onEquip;
+  final void Function(Outfit outfit) onBuyCoinOutfit;
 
   const _OperativeRow({
     required this.operative,
     required this.state,
     required this.catalog,
     required this.onEquip,
+    required this.onBuyCoinOutfit,
   });
 
   Color _rarityColor(Rarity rarity) => switch (rarity) {
@@ -612,7 +696,18 @@ class _OperativeRow extends StatelessWidget {
     final affinityText = operative.affinity == null
         ? 'EFFECT: GENERAL · 1× BASE PACK WEIGHT'
         : 'EFFECT: ${operative.affinity!.name.toUpperCase()} AFFINITY · 2× PACK WEIGHT';
-    final portraitPath = AssetResolver.resolveOperativePortrait(operative.id);
+    final equippedOutfitId =
+        state.equippedOutfitByOperative[operative.id];
+    // Base + equipped layer compositing: with an outfit equipped the
+    // portrait resolves to op_0X_base.png and the outfit PNG is drawn
+    // on top; otherwise the flat portrait.
+    final portraitPath = AssetResolver.resolveOperativePortrait(
+      operative.id,
+      equippedOutfitId: equippedOutfitId,
+    );
+    final outfitLayerPath = equippedOutfitId == null
+        ? null
+        : AssetResolver.resolveOutfit(equippedOutfitId);
     final opAccent = _rarityColor(operative.rarity);
 
     return Container(
@@ -633,26 +728,42 @@ class _OperativeRow extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: portraitPath != null
-                    ? Image.asset(
-                        portraitPath,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    portraitPath != null
+                        ? Image.asset(
+                            portraitPath,
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, error, __) {
+                              AssetResolver.logLoadError(portraitPath, error);
+                              return MonogramTile(
+                                label: operative.name,
+                                color: opAccent,
+                                size: 48,
+                              );
+                            },
+                          )
+                        : MonogramTile(
+                            label: operative.name,
+                            color: opAccent,
+                            size: 48,
+                          ),
+                    if (outfitLayerPath != null)
+                      Image.asset(
+                        outfitLayerPath,
                         width: 48,
                         height: 48,
                         fit: BoxFit.cover,
                         errorBuilder: (_, error, __) {
-                          AssetResolver.logLoadError(portraitPath, error);
-                          return MonogramTile(
-                            label: operative.name,
-                            color: opAccent,
-                            size: 48,
-                          );
+                          AssetResolver.logLoadError(outfitLayerPath, error);
+                          return const SizedBox.shrink();
                         },
-                      )
-                    : MonogramTile(
-                        label: operative.name,
-                        color: opAccent,
-                        size: 48,
                       ),
+                  ],
+                ),
               ),
               const SizedBox(width: AppSpacing.s12),
               Expanded(
@@ -746,7 +857,9 @@ class _OperativeRow extends StatelessWidget {
                 selected: equipped,
                 onSelected: owned
                     ? (_) => onEquip(outfit.id, outfit.name)
-                    : null,
+                    : (outfit.coinShop
+                        ? (_) => onBuyCoinOutfit(outfit)
+                        : null),
               );
             }).toList(),
           ),
