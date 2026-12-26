@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The 2-Second Witness asset manifest",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "filename",
+      "category",
+      "rarity",
+      "dimensions",
+      "hasAlpha",
+      "path",
+      "bundled"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "filename": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+\\.png$"
+      },
+      "category": {
+        "enum": [
+          "branding",
+          "optic",
+          "swatch",
+          "operative",
+          "operative_base",
+          "outfit",
+          "seal",
+          "modal",
+          "frame",
+          "reference"
+        ]
+      },
+      "rarity": {
+        "enum": [
+          "COMMON",
+          "RARE",
+          "EPIC",
+          "LEGENDARY",
+          null
+        ]
+      },
+      "dimensions": {
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "hasAlpha": {
+        "type": "boolean"
+      },
+      "path": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+(/[a-z0-9_]+)*/[a-z0-9_]+\\.png$",
+        "description": "Relative to assets/. No leading slash, scheme or .."
+      },
+      "bundled": {
+        "type": "boolean"
+      },
+      "accent": {
+        "type": "string",
+        "pattern": "^#[0-9A-F]{6}$"
+      },
+      "name": {
+        "type": "string"
+      },
+      "affinity": {
+        "enum": [
+          "GENERAL",
+          "COLOR",
+          "SHAPE",
+          "DIRECTION"
+        ]
+      },
+      "slot": {
+        "enum": [
+          "outfit",
+          "rig",
+          "visor"
+        ]
+      },
+      "zIndex": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3
+      },
+      "baseId": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "operativeId": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "category": {
+              "const": "operative"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "name",
+            "affinity",
+            "accent",
+            "baseId"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "category": {
+              "const": "operative_base"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "operativeId",
+            "zIndex"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "category": {
+              "const": "outfit"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "slot",
+            "zIndex"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "category": {
+              "const": "swatch"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "accent"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "category": {
+              "enum": [
+                "operative",
+                "operative_base",
+                "outfit"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "rarity": {
+              "enum": [
+                "COMMON",
+                "RARE",
+                "EPIC",
+                "LEGENDARY"
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

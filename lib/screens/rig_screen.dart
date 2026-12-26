@@ -1,0 +1,681 @@
+// Phase 2/3: System Rig (docs/01 §9). Entitlement rows use the pure
+// BillingCatalog + canSell supersession.
+// Fixes compile errors (AppSpacing.s8, non-const AppColors.volt), keeps filter
+// controls inside viewport bounds with Flexible/Expanded and OWNED scroll reset,
+// renders lens swatch artwork, and adds rarity/unlock/effect captions.
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../core/billing_service.dart';
+import '../core/game_state.dart';
+import '../core/roster_catalog.dart';
+import '../services/audio_service.dart';
+import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
+import '../widgets/asset_resolver.dart';
+import '../widgets/ui_helpers.dart';
+
+class RigScreen extends StatefulWidget {
+  final AppController controller;
+  const RigScreen({super.key, required this.controller});
+
+  @override
+  State<RigScreen> createState() => _RigScreenState();
+}
+
+class _RigScreenState extends State<RigScreen> {
+  final ScrollController _scrollController = ScrollController();
+  CatalogSort _sort = CatalogSort.setCompletion;
+  String _filter = 'all'; // all | unlocked | missing
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  bool _themeEligible(OpticTheme theme, GameState state) {
+    if (state.hasAllThemes ||
+        state.isTrialActiveFor(theme.id, DateTime.now())) {
+      return true;
+    }
+    if (theme.seasonOnly) {
+      return theme.id == 'ice'
+          ? false // ICE: trial-only premium optic (docs/02 §5)
+          : state.isSeasonPassActive(DateTime.now());
+    }
+    return state.xp >= theme.unlockXp;
+  }
+
+  String _themeCaption(OpticTheme theme, bool eligible, bool selected) {
+    if (selected) return 'ACTIVE';
+    if (eligible) return 'UNLOCKED';
+    if (theme.id == 'ice') return 'TRIAL ONLY';
+    if (theme.seasonOnly) return 'SEASON PASS';
+    return '${theme.unlockXp} XP';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final state = widget.controller.state;
+        const catalog = RosterCatalog.starter;
+        var operatives = catalog.sortOperatives(state, _sort);
+        if (_filter == 'unlocked') {
+          operatives =
+              operatives.where((o) => catalog.isUnlocked(state, o.id)).toList();
+        } else if (_filter == 'missing') {
+          operatives = operatives
+              .where((o) => !catalog.isUnlocked(state, o.id))
+              .toList();
+        }
+
+        return Scaffold(
+          backgroundColor: AppColors.canvas,
+          body: SafeArea(
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              padding: const EdgeInsets.all(AppSpacing.s24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('SYSTEM RIG // ENTITLEMENTS',
+                      style: Theme.of(context).textTheme.headlineLarge),
+                  const SizedBox(height: AppSpacing.s16),
+                  if (kDebugMode)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.s16),
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: AppColors.volt, width: 1),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: Icon(Icons.volume_up, color: AppColors.volt),
+                        label: Text('TEST 440HZ SYNTH TONE',
+                            style: TextStyle(color: AppColors.volt)),
+                        onPressed: () {
+                          final gateway = widget.controller.audioGateway;
+                          if (gateway is LiveAudioGateway) {
+                            gateway.playProcedural440HzTest();
+                          }
+                        },
+                      ),
+                    ),
+                  if (kIsWeb)
+                    Container(
+                      padding: const EdgeInsets.all(AppSpacing.s16),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.hairline, width: 1),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('GOOGLE PLAY REQUIRED',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                          const SizedBox(height: AppSpacing.s8),
+                          const Text('Purchases are handled in the Android app. '
+                              'Play the full Locker on Google Play.'),
+                          const SizedBox(height: AppSpacing.s12),
+                          FilledButton(
+                            onPressed: () {},
+                            child: const Text('GET IT ON GOOGLE PLAY'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    for (final product in BillingCatalog.products)
+                      _ProductRow(
+                        product: product,
+                        owned: switch (product.id) {
+                          'directors_access' => state.directorsAccess,
+                          'remove_ads' => state.removeAds,
+                          'season_pass' =>
+                            state.isSeasonPassActive(DateTime.now()),
+                          _ => false,
+                        },
+                        canBuy: state.canSell(product.id),
+                        onBuy: () async {
+                          await widget.controller.purchase(product.id);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Purchase flow invoked for ${product.displayName}.'),
+                            ),
+                          );
+                        },
+                      ),
+                  if (!kIsWeb)
+                    Padding(
+                      padding: const EdgeInsets.only(top: AppSpacing.s8),
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side:
+                              BorderSide(color: AppColors.hairline, width: 1),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.restore),
+                        label: const Text('RESTORE PURCHASES'),
+                        onPressed: () async {
+                          await widget.controller.restorePurchases();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Purchases restored.'),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  const SectionHeader('OPTIC THEMES & TUNNEL LENSES'),
+                  Wrap(
+                    spacing: AppSpacing.s12,
+                    runSpacing: AppSpacing.s12,
+                    children: opticThemes.map((theme) {
+                      final eligible = _themeEligible(theme, state);
+                      final selected = state.activeThemeId == theme.id;
+                      final swatchPath =
+                          AssetResolver.resolveLensSwatch(theme.id);
+                      return SizedBox(
+                        width: 84,
+                        child: Column(
+                          children: [
+                            InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: eligible
+                                  ? () async {
+                                      await widget.controller
+                                          .selectTheme(theme.id);
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                              'Optic theme set: ${theme.name}'),
+                                          duration: const Duration(seconds: 1),
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                              child: Container(
+                                width: 56,
+                                height: 56,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: selected
+                                        ? theme.color
+                                        : AppColors.hairline,
+                                    width: selected ? 2 : 1,
+                                  ),
+                                  color: eligible
+                                      ? AppColors.surface
+                                      : AppColors.canvas,
+                                ),
+                                child: ClipOval(
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      if (swatchPath != null)
+                                        Opacity(
+                                          opacity: eligible ? 1.0 : 0.35,
+                                          child: Image.asset(
+                                            swatchPath,
+                                            width: 56,
+                                            height: 56,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, error, __) {
+                                              AssetResolver.logLoadError(
+                                                  swatchPath, error);
+                                              return Container(
+                                                color: eligible
+                                                    ? theme.color
+                                                    : AppColors.surface,
+                                              );
+                                            },
+                                          ),
+                                        )
+                                      else
+                                        Container(
+                                          color: eligible
+                                              ? theme.color
+                                              : AppColors.surface,
+                                        ),
+                                      if (!eligible)
+                                        Icon(
+                                          Icons.lock_outline,
+                                          color: AppColors.textPrimary,
+                                          size: 20,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: AppSpacing.s4),
+                            Text(
+                              theme.name,
+                              style: Theme.of(context).textTheme.labelLarge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              _themeCaption(theme, eligible, selected),
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                color: selected
+                                    ? AppColors.volt
+                                    : AppColors.textSecondary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
+                              ),
+                            ),
+                            if (!eligible &&
+                                (theme.seasonOnly || theme.unlockXp > 0))
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4, vertical: 0),
+                                  minimumSize: const Size(0, 24),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  final success = await widget.controller
+                                      .grantTrial(theme.id);
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(success
+                                          ? '24h trial unlocked for ${theme.name}!'
+                                          : 'Trial ad unavailable.'),
+                                    ),
+                                  );
+                                },
+                                child: const Text('TRY 24H',
+                                    style: TextStyle(fontSize: 10)),
+                              ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SectionHeader('ROSTER & COSMETICS'),
+                  // Constrained filter controls inside viewport bounds (no horizontal overflow).
+                  Row(
+                    children: [
+                      Flexible(
+                        flex: 5,
+                        child: DropdownButtonFormField<CatalogSort>(
+                          initialValue: _sort,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.s8,
+                              vertical: AppSpacing.s8,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: AppColors.hairline),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: AppColors.cyan),
+                            ),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: CatalogSort.setCompletion,
+                              child: Text('Set completion',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12)),
+                            ),
+                            DropdownMenuItem(
+                              value: CatalogSort.name,
+                              child: Text('Name',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12)),
+                            ),
+                            DropdownMenuItem(
+                              value: CatalogSort.rarity,
+                              child: Text('Rarity',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => _sort = value ?? _sort),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s8),
+                      Expanded(
+                        flex: 7,
+                        child: SegmentedButton<String>(
+                          showSelectedIcon: false,
+                          style: SegmentedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            textStyle: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            side: BorderSide(
+                                color: AppColors.hairline, width: 1),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          segments: const [
+                            ButtonSegment(value: 'all', label: Text('ALL')),
+                            ButtonSegment(
+                                value: 'unlocked', label: Text('OWNED')),
+                            ButtonSegment(
+                                value: 'missing', label: Text('MISSING')),
+                          ],
+                          selected: {_filter},
+                          onSelectionChanged: (values) {
+                            setState(() => _filter = values.first);
+                            if (_scrollController.hasClients) {
+                              _scrollController.jumpTo(0.0);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.s8),
+                  Text(
+                    'FILTER: ${_filter.toUpperCase()} (${operatives.length}/${catalog.operatives.length} SETS) · SORT: ${_sort.name.toUpperCase()}',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textSecondary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.s12),
+                  if (operatives.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppSpacing.s16),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.hairline, width: 1),
+                      ),
+                      child: Text(
+                        'NO OPERATIVES MATCH "${_filter.toUpperCase()}".',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    )
+                  else
+                    for (final operative in operatives)
+                      _OperativeRow(
+                        operative: operative,
+                        state: state,
+                        catalog: catalog,
+                        onEquip: (outfitId, outfitName) async {
+                          await widget.controller
+                              .equipOutfit(operative.id, outfitId);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Equipped $outfitName on ${operative.name}.'),
+                              duration: const Duration(seconds: 1),
+                            ),
+                          );
+                        },
+                      ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ProductRow extends StatelessWidget {
+  final StoreProduct product;
+  final bool owned;
+  final bool canBuy;
+  final VoidCallback onBuy;
+
+  const _ProductRow({
+    required this.product,
+    required this.owned,
+    required this.canBuy,
+    required this.onBuy,
+  });
+
+  String get _status {
+    if (owned) return 'OWNED';
+    if (!canBuy) return 'INCLUDED WITH DIRECTOR';
+    return 'BUY';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDirector = product.id == 'directors_access';
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.s12),
+      padding: const EdgeInsets.all(AppSpacing.s16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDirector ? AppColors.gold : AppColors.hairline,
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(product.displayName,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w800)),
+                const SizedBox(height: AppSpacing.s4),
+                Text(product.anchorLabel,
+                    style: Theme.of(context).textTheme.bodyMedium),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s8),
+          FilledButton(
+            onPressed: owned || !canBuy ? null : onBuy,
+            child: Text(_status),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OperativeRow extends StatelessWidget {
+  final Operative operative;
+  final GameState state;
+  final RosterCatalog catalog;
+  final void Function(String outfitId, String outfitName) onEquip;
+
+  const _OperativeRow({
+    required this.operative,
+    required this.state,
+    required this.catalog,
+    required this.onEquip,
+  });
+
+  Color _rarityColor(Rarity rarity) => switch (rarity) {
+        Rarity.common => AppColors.textSecondary,
+        Rarity.rare => AppColors.cyan,
+        Rarity.epic => AppColors.violet,
+        Rarity.legendary => AppColors.gold,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final outfits = operative.outfitIds
+        .map(catalog.outfitById)
+        .whereType<Outfit>()
+        .toList();
+    final completion = catalog.setCompletion(state, operative.id);
+    final unlocked = catalog.isUnlocked(state, operative.id);
+    final affinityText = operative.affinity == null
+        ? 'EFFECT: GENERAL · 1× BASE PACK WEIGHT'
+        : 'EFFECT: ${operative.affinity!.name.toUpperCase()} AFFINITY · 2× PACK WEIGHT';
+    final portraitPath = AssetResolver.resolveOperativePortrait(operative.id);
+    final opAccent = _rarityColor(operative.rarity);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.s12),
+      padding: const EdgeInsets.all(AppSpacing.s12),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: unlocked ? opAccent : AppColors.hairline,
+          width: 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: portraitPath != null
+                    ? Image.asset(
+                        portraitPath,
+                        width: 48,
+                        height: 48,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, error, __) {
+                          AssetResolver.logLoadError(portraitPath, error);
+                          return MonogramTile(
+                            label: operative.name,
+                            color: opAccent,
+                            size: 48,
+                          );
+                        },
+                      )
+                    : MonogramTile(
+                        label: operative.name,
+                        color: opAccent,
+                        size: 48,
+                      ),
+              ),
+              const SizedBox(width: AppSpacing.s12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(operative.name,
+                            style: const TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.w800)),
+                        const SizedBox(width: AppSpacing.s8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: opAccent, width: 1),
+                          ),
+                          child: Text(
+                            operative.rarity.name.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: opAccent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${unlocked ? 'UNLOCKED' : 'LOCKED · PACK DROP'} · ${(completion * 100).round()}% SET',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                            fontSize: 10,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                    Text(
+                      affinityText,
+                      style: TextStyle(fontSize: 10, color: AppColors.volt),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Wrap(
+            spacing: AppSpacing.s8,
+            runSpacing: AppSpacing.s4,
+            children: outfits.map((outfit) {
+              final owned = state.ownsOutfit(outfit.id);
+              final equipped =
+                  state.equippedOutfitByOperative[operative.id] == outfit.id;
+              final rarityAccent = _rarityColor(outfit.rarity);
+              final statusTag = equipped
+                  ? 'EQUIPPED'
+                  : (owned
+                      ? 'OWNED'
+                      : (outfit.coinShop
+                          ? '${outfit.coinCost} COINS'
+                          : 'PACK'));
+              return ChoiceChip(
+                label: Text(
+                  '${outfit.name} · ${outfit.rarity.name.toUpperCase()} · $statusTag',
+                  style: TextStyle(
+                    color: equipped
+                        ? AppColors.volt
+                        : (owned
+                            ? AppColors.textPrimary
+                            : AppColors.textSecondary),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                side: BorderSide(
+                  color: equipped
+                      ? AppColors.volt
+                      : (owned ? rarityAccent : AppColors.hairline),
+                  width: 1,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                selected: equipped,
+                onSelected: owned
+                    ? (_) => onEquip(outfit.id, outfit.name)
+                    : null,
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}

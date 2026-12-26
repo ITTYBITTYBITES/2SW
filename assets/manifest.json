@@ -1,0 +1,855 @@
+[
+  {
+    "id": "icon_play_512",
+    "filename": "icon_play_512.png",
+    "category": "branding",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": false,
+    "path": "branding/icon_play_512.png",
+    "bundled": false
+  },
+  {
+    "id": "feature_graphic_1024x500",
+    "filename": "feature_graphic_1024x500.png",
+    "category": "branding",
+    "rarity": null,
+    "dimensions": {
+      "width": 1024,
+      "height": 500
+    },
+    "hasAlpha": false,
+    "path": "branding/feature_graphic_1024x500.png",
+    "bundled": false
+  },
+  {
+    "id": "favicon_web",
+    "filename": "favicon_web.png",
+    "category": "branding",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "branding/favicon_web.png",
+    "bundled": false
+  },
+  {
+    "id": "optic_volt",
+    "filename": "optic_volt.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_volt.png",
+    "bundled": false,
+    "accent": "#CCFF00"
+  },
+  {
+    "id": "swatch_volt",
+    "filename": "swatch_volt.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_volt.png",
+    "bundled": true,
+    "accent": "#CCFF00"
+  },
+  {
+    "id": "optic_cyan",
+    "filename": "optic_cyan.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_cyan.png",
+    "bundled": false,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "swatch_cyan",
+    "filename": "swatch_cyan.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_cyan.png",
+    "bundled": true,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "optic_gold",
+    "filename": "optic_gold.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_gold.png",
+    "bundled": false,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "swatch_gold",
+    "filename": "swatch_gold.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_gold.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "optic_violet",
+    "filename": "optic_violet.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_violet.png",
+    "bundled": false,
+    "accent": "#9D4EDD"
+  },
+  {
+    "id": "swatch_violet",
+    "filename": "swatch_violet.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_violet.png",
+    "bundled": true,
+    "accent": "#9D4EDD"
+  },
+  {
+    "id": "optic_crimson",
+    "filename": "optic_crimson.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_crimson.png",
+    "bundled": false,
+    "accent": "#FF2A55"
+  },
+  {
+    "id": "swatch_crimson",
+    "filename": "swatch_crimson.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_crimson.png",
+    "bundled": true,
+    "accent": "#FF2A55"
+  },
+  {
+    "id": "optic_solaris",
+    "filename": "optic_solaris.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_solaris.png",
+    "bundled": false,
+    "accent": "#FF8C42"
+  },
+  {
+    "id": "swatch_solaris",
+    "filename": "swatch_solaris.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_solaris.png",
+    "bundled": true,
+    "accent": "#FF8C42"
+  },
+  {
+    "id": "optic_chronos",
+    "filename": "optic_chronos.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_chronos.png",
+    "bundled": false,
+    "accent": "#E03A8A"
+  },
+  {
+    "id": "swatch_chronos",
+    "filename": "swatch_chronos.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_chronos.png",
+    "bundled": true,
+    "accent": "#E03A8A"
+  },
+  {
+    "id": "optic_ice",
+    "filename": "optic_ice.png",
+    "category": "optic",
+    "rarity": null,
+    "dimensions": {
+      "width": 1080,
+      "height": 1920
+    },
+    "hasAlpha": false,
+    "path": "art_reference/optics/optic_ice.png",
+    "bundled": false,
+    "accent": "#E8F6FF"
+  },
+  {
+    "id": "swatch_ice",
+    "filename": "swatch_ice.png",
+    "category": "swatch",
+    "rarity": null,
+    "dimensions": {
+      "width": 192,
+      "height": 192
+    },
+    "hasAlpha": false,
+    "path": "swatches/swatch_ice.png",
+    "bundled": true,
+    "accent": "#E8F6FF"
+  },
+  {
+    "id": "op_01",
+    "filename": "op_01.png",
+    "category": "operative",
+    "rarity": "COMMON",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_01.png",
+    "bundled": true,
+    "name": "VESPER",
+    "affinity": "GENERAL",
+    "accent": "#E8F6FF",
+    "baseId": "op_01_base"
+  },
+  {
+    "id": "op_01_base",
+    "filename": "op_01_base.png",
+    "category": "operative_base",
+    "rarity": "COMMON",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_01_base.png",
+    "bundled": true,
+    "operativeId": "op_01",
+    "zIndex": 0
+  },
+  {
+    "id": "op_02",
+    "filename": "op_02.png",
+    "category": "operative",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_02.png",
+    "bundled": true,
+    "name": "KROMA",
+    "affinity": "COLOR",
+    "accent": "#00E5FF",
+    "baseId": "op_02_base"
+  },
+  {
+    "id": "op_02_base",
+    "filename": "op_02_base.png",
+    "category": "operative_base",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_02_base.png",
+    "bundled": true,
+    "operativeId": "op_02",
+    "zIndex": 0
+  },
+  {
+    "id": "op_03",
+    "filename": "op_03.png",
+    "category": "operative",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_03.png",
+    "bundled": true,
+    "name": "AXIOM",
+    "affinity": "SHAPE",
+    "accent": "#9D4EDD",
+    "baseId": "op_03_base"
+  },
+  {
+    "id": "op_03_base",
+    "filename": "op_03_base.png",
+    "category": "operative_base",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_03_base.png",
+    "bundled": true,
+    "operativeId": "op_03",
+    "zIndex": 0
+  },
+  {
+    "id": "op_04",
+    "filename": "op_04.png",
+    "category": "operative",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_04.png",
+    "bundled": true,
+    "name": "VECTOR",
+    "affinity": "DIRECTION",
+    "accent": "#FFB703",
+    "baseId": "op_04_base"
+  },
+  {
+    "id": "op_04_base",
+    "filename": "op_04_base.png",
+    "category": "operative_base",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_04_base.png",
+    "bundled": true,
+    "operativeId": "op_04",
+    "zIndex": 0
+  },
+  {
+    "id": "op_05",
+    "filename": "op_05.png",
+    "category": "operative",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_05.png",
+    "bundled": true,
+    "name": "NULL",
+    "affinity": "GENERAL",
+    "accent": "#FF2A55",
+    "baseId": "op_05_base"
+  },
+  {
+    "id": "op_05_base",
+    "filename": "op_05_base.png",
+    "category": "operative_base",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/op_05_base.png",
+    "bundled": true,
+    "operativeId": "op_05",
+    "zIndex": 0
+  },
+  {
+    "id": "outfit_field_jacket",
+    "filename": "outfit_field_jacket.png",
+    "category": "outfit",
+    "rarity": "COMMON",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_field_jacket.png",
+    "bundled": true,
+    "slot": "outfit",
+    "zIndex": 1
+  },
+  {
+    "id": "outfit_signal_shell",
+    "filename": "outfit_signal_shell.png",
+    "category": "outfit",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_signal_shell.png",
+    "bundled": true,
+    "slot": "outfit",
+    "zIndex": 1
+  },
+  {
+    "id": "outfit_phantom_cloak",
+    "filename": "outfit_phantom_cloak.png",
+    "category": "outfit",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_phantom_cloak.png",
+    "bundled": true,
+    "slot": "outfit",
+    "zIndex": 1
+  },
+  {
+    "id": "outfit_director_coat",
+    "filename": "outfit_director_coat.png",
+    "category": "outfit",
+    "rarity": "LEGENDARY",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_director_coat.png",
+    "bundled": true,
+    "slot": "outfit",
+    "zIndex": 1
+  },
+  {
+    "id": "outfit_tac_glasses",
+    "filename": "outfit_tac_glasses.png",
+    "category": "outfit",
+    "rarity": "COMMON",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_tac_glasses.png",
+    "bundled": true,
+    "slot": "visor",
+    "zIndex": 3
+  },
+  {
+    "id": "outfit_scan_visor",
+    "filename": "outfit_scan_visor.png",
+    "category": "outfit",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_scan_visor.png",
+    "bundled": true,
+    "slot": "visor",
+    "zIndex": 3
+  },
+  {
+    "id": "outfit_prism_mask",
+    "filename": "outfit_prism_mask.png",
+    "category": "outfit",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_prism_mask.png",
+    "bundled": true,
+    "slot": "visor",
+    "zIndex": 3
+  },
+  {
+    "id": "outfit_oracle_visor",
+    "filename": "outfit_oracle_visor.png",
+    "category": "outfit",
+    "rarity": "LEGENDARY",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_oracle_visor.png",
+    "bundled": true,
+    "slot": "visor",
+    "zIndex": 3
+  },
+  {
+    "id": "outfit_comms_harness",
+    "filename": "outfit_comms_harness.png",
+    "category": "outfit",
+    "rarity": "COMMON",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_comms_harness.png",
+    "bundled": true,
+    "slot": "rig",
+    "zIndex": 2
+  },
+  {
+    "id": "outfit_optic_rig",
+    "filename": "outfit_optic_rig.png",
+    "category": "outfit",
+    "rarity": "RARE",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_optic_rig.png",
+    "bundled": true,
+    "slot": "rig",
+    "zIndex": 2
+  },
+  {
+    "id": "outfit_tether_rig",
+    "filename": "outfit_tether_rig.png",
+    "category": "outfit",
+    "rarity": "EPIC",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_tether_rig.png",
+    "bundled": true,
+    "slot": "rig",
+    "zIndex": 2
+  },
+  {
+    "id": "outfit_warden_rig",
+    "filename": "outfit_warden_rig.png",
+    "category": "outfit",
+    "rarity": "LEGENDARY",
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "roster/outfit_warden_rig.png",
+    "bundled": true,
+    "slot": "rig",
+    "zIndex": 2
+  },
+  {
+    "id": "seal_sharp_eye",
+    "filename": "seal_sharp_eye.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_sharp_eye.png",
+    "bundled": true,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "seal_streak_keeper",
+    "filename": "seal_streak_keeper.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_streak_keeper.png",
+    "bundled": true,
+    "accent": "#FF8C42"
+  },
+  {
+    "id": "seal_deep_diver",
+    "filename": "seal_deep_diver.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_deep_diver.png",
+    "bundled": true,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "seal_zero_blink",
+    "filename": "seal_zero_blink.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_zero_blink.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "seal_colour_watch",
+    "filename": "seal_colour_watch.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_colour_watch.png",
+    "bundled": true,
+    "accent": "#9D4EDD"
+  },
+  {
+    "id": "seal_shape_eye",
+    "filename": "seal_shape_eye.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_shape_eye.png",
+    "bundled": true,
+    "accent": "#CCFF00"
+  },
+  {
+    "id": "seal_direction_sense",
+    "filename": "seal_direction_sense.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_direction_sense.png",
+    "bundled": true,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "seal_multi_card_master",
+    "filename": "seal_multi_card_master.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_multi_card_master.png",
+    "bundled": true,
+    "accent": "#E03A8A"
+  },
+  {
+    "id": "seal_case_ace",
+    "filename": "seal_case_ace.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_case_ace.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "seal_veteran",
+    "filename": "seal_veteran.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_veteran.png",
+    "bundled": true,
+    "accent": "#FF2A55"
+  },
+  {
+    "id": "seal_prestige_star",
+    "filename": "seal_prestige_star.png",
+    "category": "seal",
+    "rarity": null,
+    "dimensions": {
+      "width": 256,
+      "height": 256
+    },
+    "hasAlpha": true,
+    "path": "seals/seal_prestige_star.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "envelope_classified",
+    "filename": "envelope_classified.png",
+    "category": "modal",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "modals/envelope_classified.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "crate_reward",
+    "filename": "crate_reward.png",
+    "category": "modal",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "modals/crate_reward.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "frame_first_witness",
+    "filename": "frame_first_witness.png",
+    "category": "frame",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "modals/frame_first_witness.png",
+    "bundled": true,
+    "accent": "#00E5FF"
+  },
+  {
+    "id": "frame_seven_day",
+    "filename": "frame_seven_day.png",
+    "category": "frame",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "modals/frame_seven_day.png",
+    "bundled": true,
+    "accent": "#FF8C42"
+  },
+  {
+    "id": "frame_thirty_day",
+    "filename": "frame_thirty_day.png",
+    "category": "frame",
+    "rarity": null,
+    "dimensions": {
+      "width": 512,
+      "height": 512
+    },
+    "hasAlpha": true,
+    "path": "modals/frame_thirty_day.png",
+    "bundled": true,
+    "accent": "#FFB703"
+  },
+  {
+    "id": "shapes_reference",
+    "filename": "shapes_reference.png",
+    "category": "reference",
+    "rarity": null,
+    "dimensions": {
+      "width": 1536,
+      "height": 1024
+    },
+    "hasAlpha": true,
+    "path": "art_reference/stimulus/shapes_reference.png",
+    "bundled": false
+  },
+  {
+    "id": "stimulus_fill_matrix",
+    "filename": "stimulus_fill_matrix.png",
+    "category": "reference",
+    "rarity": null,
+    "dimensions": {
+      "width": 1536,
+      "height": 1536
+    },
+    "hasAlpha": true,
+    "path": "art_reference/stimulus/stimulus_fill_matrix.png",
+    "bundled": false
+  }
+]

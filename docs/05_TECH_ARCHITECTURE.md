@@ -1,0 +1,185 @@
+# 05 — Tech Architecture & Implementation Status
+
+Status: **IMPLEMENTATION COMPLETE (PHASE 1, 2, 3)**. Target stack: **Flutter / Dart**, Android (primary package `com.ittybittybites.the2secondwitness`) + Web mirror from the same codebase. The Godot app is replaced, not ported.
+
+## 1. Visual tokens (from the mockup, locked)
+
+The mockup is the north star for colour and feel: near-black blue canvas,
+glowing cyan/violet tunnel rings, one bright primary action, editorial
+headers. The old "bordered box around every stat" style is superseded:
+open canvas, hairline dividers, generous negative space, typographic
+hierarchy doing the work.
+
+| Token | Value | Use |
+|---|---|---|
+| Canvas | `#05070A` | App background |
+| Surface | `#0D1320` | Idle screens, sheets |
+| Hairline | `rgba(232,246,255,0.12)` | Dividers, not boxes |
+| Text primary | `#F2F7FA` | Headings, values |
+| Text secondary | `#8A9BA8` | Captions, labels |
+| Volt | `#CCFF00` | Theme VOLT |
+| Cyan | `#00E5FF` | Theme CYAN |
+| Gold | `#FFB703` | Theme GOLD, Director highlight |
+| Crimson | `#FF2A55` | Theme CRIMSON |
+| Violet | `#9D4EDD` | Theme VIOLET |
+| Solaris | `#FF8C42` | Season skin |
+| Chronos | `#E03A8A` | Season skin |
+| Ice | `#E8F6FF` | Season skin / stimulus ICE |
+
+Typography (Inter, weights only 500 / 700 / 800):
+
+| Role | Size / weight |
+|---|---|
+| Display (Hub title) | 44 / 800, tight tracking |
+| H1 (view title) | 28 / 800 |
+| H2 (section) | 16 / 700, uppercase, letterspaced |
+| Body | 15 / 500 |
+| Caption / HUD | 12 / 700, uppercase |
+| Big numerals (XP ring, depth) | 32 / 800, tabular figures |
+
+Spacing on a 4-point grid: 4, 8, 12, 16, 24, 32, 48, 64. Corner radius is
+used sparingly (sheets and the primary CTA); stats are separated by
+hairlines and whitespace, not by bordered cards.
+
+## 2. Fake-3D tunnel painter specification
+
+A `CustomPainter` warp tunnel — **not** a real 3D engine, no strobing.
+Perspective grid, converging rings, speed lines, and glow, tinted by
+the active theme / palette. Inputs only:
+
+- `speedFactor` — derived from depth (clamped, 0.2 at rest to 1.0 deep)
+- `lastResult` — idle / correct / wrong / breach / over
+
+States:
+- **Idle (Hub):** slow drift, rings breathe. Behind the Hub title.
+- **Memorize:** steady speed, stimulus card floats centred over the ring.
+  The direction arrow is drawn **inside** the shape with a dark keyline
+  (geometry in `06_...` §3).
+- **Question:** tunnel locks to a held frame while the timer drains.
+- **Correct:** brief speed burst + light flash, then settle.
+- **Wrong:** red vignette flash + small shake, then settle.
+- **Breach:** tunnel freezes and dims behind the modal.
+- **Results:** calm idle drift behind the Debrief sheet.
+
+Reduced-motion: if the OS requests reduced motion, speed lines and
+shake are disabled; rings still draw statically. No flashing sequences
+at any depth. Web and Android use the identical painter.
+
+## 3. Module layout & Completed Code Base
+
+```
+lib/
+  main.dart                 Entry point, bottom destinations, ad & crashlytics init
+  core/
+    app_config.dart         Centralized config & confirmed AdMob / Firebase / Play Games slots
+    game_state.dart         Load/save, all derived getters
+    round_factory.dart      Depth → round (stimuli, timing, question, foils)
+    run_engine.dart         State machine: showing / question / feedback / breach / over
+    storage_service.dart    File (Android) / localStorage (Web)
+    ad_service.dart         Banner, interstitial gate, rewarded surfaces
+    billing_service.dart    directors_access, remove_ads, season_pass
+    leaderboard_service.dart Play Games leaderboard boundary
+    audio_service.dart      SFX / music / haptics (no-op on Web)
+    roster_catalog.dart     Manifest-driven operatives and outfits
+    pack_engine.dart        Drop rolls, pity, set-bias, Dust forging
+  services/
+    ad_service.dart         Live AdMob gateway adapter
+    billing_service.dart    Live Play Billing gateway adapter
+    leaderboard_service.dart Live Play Games gateway adapter
+    telemetry_service.dart  Typed analytics event logger
+    crashlytics_service.dart Firebase Crashlytics error boundary
+  widgets/
+    tunnel_painter.dart     Fake-3D warp tunnel
+    stimulus_card.dart      Shape + colour + arrow inside shape, visual only
+    gift_sheet.dart         Case Unseal / gift reveal sheet
+  screens/
+    hub_screen.dart         Tunnel Hub
+    run_screen.dart         Active Run (NO banner on this screen)
+    dossier_screen.dart     Field Dossier (+ settings)
+    rig_screen.dart         System Rig (+ roster entry)
+  theme/
+    app_theme.dart          Colour tokens, typography, spacing
+```
+
+Rules: screens never compute rank, badges, or entitlements — they ask
+`game_state.dart`. Ads never appear in `run_screen.dart`. Billing is
+only ever called from `billing_service.dart`. Roster content comes only
+from the manifest, never from hardcoded widget lists.
+
+**Asset bundling:** `pubspec.yaml` lists only `assets/manifest.json`,
+`assets/roster/`, `assets/seals/`, `assets/modals/` and
+`assets/swatches/` (about 1.1 MB). The System Rig theme selector uses
+`swatches/swatch_*.png`. The full-resolution optic plates live in
+`assets/art_reference/` and must not be listed. Manifest `path` values
+are relative to `assets/`; load them as `Image.asset('assets/$path')`
+so they resolve under the Web `base-href`. Skip entries with
+`bundled: false`.
+
+## 4. Completed Implementation Status Checklist
+
+- [x] **Workspace & Environment**: Cleaned & quarantined imported extras to `_workspace_junk`. Configured JDK 17 (`org.gradle.java.home`).
+- [x] **Core Engine & Tests**: Pure Dart core (`lib/core/`) passes 88/88 unit tests with zero analyzer errors.
+- [x] **Asset Bundling**: 46 shipped assets declared in `pubspec.yaml` (`roster/`, `seals/`, `modals/`, `swatches/`); `art_reference/` excluded from bundle.
+- [x] **UI & Lenses**: TunnelPainter fake-3D warp tunnel, StimulusCard, GiftSheet, HubScreen, RunScreen, DossierScreen, RigScreen, and modals.
+- [x] **Billing Adapter (`lib/services/billing_service.dart`)**: Play Billing implementation for `remove_ads` (`remove-ads-default`, one-time, USD 3.99 base), `season_pass` (`quarterly`, auto-renewing P3M, USD 2.99 base), and `directors_access` (`directors-access-default`, one-time, USD 14.99 base) with dynamic runtime pricing (no hardcoded store prices) and `directors_access` supersession.
+- [x] **Ad Service (`lib/services/ad_service.dart`)**: AdMob integration with UMP consent, debug test IDs, release production IDs (`ca-app-pub-1566091161594729~3477752177`, banner `ca-app-pub-1566091161594729/8898589492`, rewarded `ca-app-pub-1566091161594729/8515446112`, interstitial `ca-app-pub-1566091161594729/4946532197`), and idle-hub-only banners.
+- [x] **Telemetry & Crashlytics (`lib/services/`)**: Typed event logging in `telemetry_service.dart` and error boundary in `crashlytics_service.dart`.
+- [x] **Centralized Config (`lib/core/app_config.dart`)**: Single source of truth for AdMob, Firebase, and Play Games slots with `String.fromEnvironment` overrides.
+- [x] **Play Games Gateway (`lib/services/leaderboard_service.dart`)**: Android-only `PlayGamesLeaderboardGateway` (`PlayGamesGateway`) adapter stub, no-op on Web.
+
+## 5. Open Blockers & Pre-Release Checklist (UNSET_BEFORE_RELEASE)
+
+- [x] **Firebase `google-services.json`**: Real `android/app/google-services.json` present locally on PC (`sw-53a01` / `com.ittybittybites.the2secondwitness`), gitignored, superseding placeholder `1:1061200241687:android:sw53a01gameapp`.
+- [x] **AdMob Interstitial Unit ID**: Recorded `ca-app-pub-1566091161594729/4946532197` ready for `--dart-define=ADMOB_INTERSTITIAL_ID=...` (maintains post-Debrief fail-open behavior).
+- [ ] **Play Console In-App Products & Pricing**: Reconciled Play Console state (`remove_ads` SKU `remove-ads-default`, one-time, USD 3.99 base across 176 regions; `directors_access` SKU `directors-access-default`, one-time, USD 14.99 base; `season_pass` SKU `quarterly`, auto-renewing P3M, USD 2.99 base).
+- [ ] **Play Games Leaderboards**: Create and link Leaderboard ID in Play Console to populate `PLAY_GAMES_LEADERBOARD_DEPTH`.
+- [ ] **Published UMP Consent & Release Testing**: Final published UMP consent flow verification and first local APK/AAB + device test pass.
+
+## 6. R8/ProGuard Symbolication & Release Notes
+
+- **R8 Mapping & Symbolication**:
+  - Gradle R8 minification generates `build/app/outputs/mapping/release/mapping.txt`.
+  - Native symbol files (`app.android-arm.symbols`, `app.android-arm64.symbols`, `app.android-x64.symbols`) are generated by Flutter in `build/app/outputs/native-debug-symbols/`.
+  - Upload `mapping.txt` and native symbols to Google Play Console and Firebase Crashlytics for automated symbolicated stack traces.
+
+## 7. Legacy App Migration & Store Continuity
+
+- **Package Name**: Preserved strictly as `com.ittybittybites.the2secondwitness` across `android/app/build.gradle.kts`, `MainActivity.kt`, and `AndroidManifest.xml` to ensure seamless Play Store app update continuity.
+- **VersionCode Bump**: Must be strictly higher than the prior Godot build `versionCode` (e.g., `400+` in `pubspec.yaml` / `versionCode = 400`).
+- **Entitlement Restoration & Pricing**:
+  - All product prices (`remove_ads`, `season_pass`, `directors_access`) are fetched dynamically at runtime from Play Billing with zero hardcoded price tables in Dart.
+  - Legacy Godot buyers who purchased Director's Access regain their full `directors_access` entitlement via `restorePurchases()` (`applyRestore`), unlocking 4 starting shields and lifetime ad-free status.
+
+## 8. 6-Track Gameplay BGM & SFX Audio System Specification
+
+- **Gameplay-Only BGM**:
+  - BGM plays ONLY during active gameplay (`startGameplayBgm()`).
+  - Stops with a quick fade-out (0.5s) on hubs, menus, settings, boot, or debrief (`stopGameplayBgm()`).
+  - Playlist slot index (`_currentSlot`, 1..6) is preserved across runs so re-entering gameplay advances to the next scheduled slot (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1) instead of resetting to Slot 1.
+- **6-Track Alternating Playlist & Crossfade**:
+  - Assets: `assets/audio/bgm/` slots 1..6 (`gameplay_01_observing.ogg` .. `gameplay_06_transmission.ogg`), wrapping 6 -> 1.
+  - Crossfades between slots over 1.25s during active runs.
+  - CC0 1.0 Provenance & Preparation Spec:
+    - Slot 1 source: `ObservingTheStar.ogg` (SHA-256 `d208059cbe7b21154a9b7844d98ac9ad754617a5a321c5e507d203a907abe665`).
+    - Slot 6 source: `transmission.ogg` (SHA-256 `5749841250bf836795f9f83334dc46bc1debf5cf13700a48ab3a873662f64d7e`).
+    - Prep spec: RMS 0.075, peak 0.88 (-1.1 dBFS), 0.05s edge fades, 44.1kHz stereo OGG Vorbis.
+- **SFX Safeguards & Persistence**:
+  - 1,000 ms minimum per-cue rate floor and duplicate trigger suppression.
+  - Bounded voice pool (max 4 concurrent SFX players) with no voice stealing when saturated.
+  - Independent Music and SFX volume channels persisted locally and synced with `AppSettings` state.
+
+## 9. Do Not guardrails
+
+- Do not write Flutter/Dart or Godot code during planning.
+- Do not add a 5th view, a Sectors/Store/Settings tab, or a second
+  source of truth for XP, rank, badges, or entitlements.
+- Do not put ads between gates, during a run, or on `run_screen.dart`.
+- Do not hardcode store prices or offer `directors_access` at $7.99.
+- Do not make Season Pass fully ad-free; do not price `remove_ads`
+  near `directors_access`; do not rename `directors_access`.
+- Do not sell `remove_ads` after `directors_access`; do not gate any
+  question, shield, speed, choice, or XP rate behind cosmetics.
+- Do not add a third soft currency, a pay-to-win pack, or a hint that
+  removes choices.
+- Do not use strobe effects at high depth.
+- Do not let `depth` decrease on a wrong answer.

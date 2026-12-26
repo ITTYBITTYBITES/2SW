@@ -1,0 +1,104 @@
+// Phase 2: Flutter UI shell. No AdMob / Play Billing SDK calls.
+// Bottom nav: HUB · DOSSIER · RIG. Active Run is a full-screen
+// takeover pushed on top of the shell.
+
+import 'package:flutter/material.dart';
+
+import 'screens/boot_sequence_screen.dart';
+import 'screens/dossier_screen.dart';
+import 'screens/hub_screen.dart';
+import 'screens/rig_screen.dart';
+import 'screens/run_screen.dart';
+import 'services/crashlytics_service.dart';
+import 'state/app_controller.dart';
+import 'theme/app_theme.dart';
+
+import 'widgets/ui_helpers.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await CrashlyticsService.initialize();
+  final controller = AppController();
+  await controller.load();
+  runApp(SecondWitnessApp(controller: controller));
+}
+
+class SecondWitnessApp extends StatelessWidget {
+  final AppController controller;
+  const SecondWitnessApp({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'The 2-Second Witness',
+      theme: AppTheme.dark,
+      home: BootSequenceScreen(controller: controller),
+    );
+  }
+}
+
+class MainShell extends StatefulWidget {
+  final AppController controller;
+  const MainShell({super.key, required this.controller});
+
+  @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> {
+  int _index = 0;
+
+  Future<void> _startRun({required bool isCaseRun}) async {
+    final openRig = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => RunScreen(
+          controller: widget.controller,
+          isCaseRun: isCaseRun,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      if (openRig == true) _index = 2;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _index,
+        children: [
+          HubScreen(
+            controller: widget.controller,
+            onStartRun: _startRun,
+            onSettingsTap: () => setState(() => _index = 1),
+            onOpenRig: () => setState(() => _index = 2),
+          ),
+          DossierScreen(controller: widget.controller),
+          RigScreen(controller: widget.controller),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            BannerPlaceholder(isAdFree: widget.controller.state.isAdFree),
+            NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: (index) => setState(() => _index = index),
+              destinations: const [
+                NavigationDestination(
+                    icon: Icon(Icons.hub), label: 'HUB'),
+                NavigationDestination(
+                    icon: Icon(Icons.folder_open), label: 'DOSSIER'),
+                NavigationDestination(
+                    icon: Icon(Icons.settings), label: 'RIG'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,9 @@
+# Paste under `flutter:` in pubspec.yaml. Only these folders are bundled into the APK / Web build.
+# Deliberately NOT listed: art_reference/ (full-res optics, stimulus sheets), branding/, svg/, tools/, contact_sheet.png
+# Asset key = 'assets/' + manifest `path`. Load with Image.asset so base-href is respected on Web.
+assets:
+  - assets/manifest.json
+  - assets/roster/
+  - assets/seals/
+  - assets/modals/
+  - assets/swatches/

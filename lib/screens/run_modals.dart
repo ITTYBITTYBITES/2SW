@@ -1,0 +1,163 @@
+// Phase 2: Breach Repair + Replay/Debrief modals (docs/01 §4, §6).
+// No AdMob / Billing SDK calls — rewarded surfaces go through the
+// AdGateway (NoOp in Phase 2) and the pure rewardedOffer gate.
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../core/ad_service.dart';
+import '../core/run_engine.dart';
+import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
+
+/// Breach Repair (1-time per run at 0 shields).
+/// Returns true only when the run should continue (Director free tap,
+/// or a rewarded ad earned through the gateway).
+Future<bool> showBreachRepair(
+  BuildContext context, {
+  required AppController controller,
+}) async {
+  final directors = controller.state.directorsAccess;
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text('SIGNAL LOST'),
+      content: const Text('Your witness feed is down. Repair one shield '
+          'to continue at this depth?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('END RUN'),
+        ),
+        FilledButton(
+          onPressed: directors
+              ? () => Navigator.of(context).pop(true)
+              : () async {
+                  // Phase 2: NoOp gateway returns false, so the modal
+                  // stays open and the player chooses END RUN.
+                  final earned = await controller.adGateway
+                      .showRewarded(RewardedSurface.breach);
+                  if (earned && context.mounted) {
+                    Navigator.of(context).pop(true);
+                  } else if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Ad unavailable. End run or try again.'),
+                      ),
+                    );
+                  }
+                },
+          child: Text(directors ? 'CONTINUE — FREE' : 'WATCH TO REPAIR'),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
+/// Replay / Debrief. Returns the action taken after dismissal —
+/// the caller then runs the post-dismiss interstitial gate hook
+/// (docs/01 §7) and, if earned, the gift sheet.
+enum DebriefAction { runAgain, backToTunnel }
+
+Future<DebriefAction> showDebrief(
+  BuildContext context, {
+  required AppController controller,
+  required RunResult result,
+  required int runMultiplier,
+  required bool isCaseRun,
+}) async {
+  final offer = rewardedOffer(
+    surface: RewardedSurface.doubleXp,
+    directorsAccess: controller.state.directorsAccess,
+    runMultiplier: runMultiplier,
+    isWeb: kIsWeb,
+  );
+  final action = await showDialog<DebriefAction>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text('DEBRIEF — RUN COMPLETE'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _DebriefRow('DEPTH', '${result.maxDepth}'),
+          _DebriefRow('DISTANCE', '${result.distance} m'),
+          _DebriefRow(
+            'ACCURACY',
+            '${result.shown == 0 ? 0 : (result.correct * 100 ~/ result.shown)}%  (${result.correct} / ${result.shown})',
+          ),
+          _DebriefRow('BEST STREAK', '${result.bestStreak}'),
+          _DebriefRow('XP EARNED', '+${result.xpEarned} XP'),
+          if (isCaseRun)
+            _DebriefRow(
+                'CASE', result.caseCleared ? '✓ CLEARED' : '✗ NOT CLEARED'),
+        ],
+      ),
+      actions: [
+        if (offer.show && offer.freeTap)
+          TextButton(
+            onPressed: () async {
+              await controller.applyDoubleXp(result.xpEarned);
+              if (context.mounted) {
+                Navigator.of(context).pop(DebriefAction.runAgain);
+              }
+            },
+            child: const Text('DOUBLE XP — FREE'),
+          ),
+        if (offer.show && !offer.freeTap)
+          TextButton(
+            onPressed: () async {
+              final earned = await controller.adGateway
+                  .showRewarded(RewardedSurface.doubleXp);
+              if (!context.mounted) return;
+              if (earned) {
+                await controller.applyDoubleXp(result.xpEarned);
+                if (!context.mounted) return;
+                Navigator.of(context).pop(DebriefAction.runAgain);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Double-XP ad unavailable.')),
+                );
+              }
+            },
+            child: const Text('WATCH TO DOUBLE XP'),
+          ),
+        TextButton(
+          onPressed: () =>
+              Navigator.of(context).pop(DebriefAction.backToTunnel),
+          child: const Text('BACK TO TUNNEL'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(DebriefAction.runAgain),
+          child: const Text('RUN AGAIN'),
+        ),
+      ],
+    ),
+  );
+  return action ?? DebriefAction.backToTunnel;
+}
+
+class _DebriefRow extends StatelessWidget {
+  final String label;
+  final String value;
+  const _DebriefRow(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: Theme.of(context).textTheme.labelLarge),
+            Text(value,
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      );
+}
