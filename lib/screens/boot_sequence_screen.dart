@@ -77,13 +77,23 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
     }
   }
 
+  bool _transitionInProgress = false;
+
   void _transitionToLoadingOrMain() async {
+    if (_transitionInProgress) return;
+    _transitionInProgress = true;
     _skipTimer?.cancel();
     _autoAdvanceTimer?.cancel();
     // Check consent gate (hasSeenTraining / terms accepted)
     if (!widget.controller.state.hasSeenTraining) {
       final accepted = await _showConsentDialog();
-      if (!accepted) return;
+      if (!accepted) {
+        // Declined (or dismissed): do NOT persist consent, do NOT
+        // advance. Reset so a later tap can re-offer the dialog.
+        _transitionInProgress = false;
+        return;
+      }
+      // Persist only on explicit ACCEPT.
       await widget.controller.markTrainingSeen();
     }
 
@@ -132,10 +142,14 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
   }
 
   Future<bool> _showConsentDialog() async {
-    return await showDialog<bool>(
+    final accepted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => PopScope(
+        // Back button / predictive-back must not dismiss consent as
+        // an implicit accept.
+        canPop: false,
+        child: AlertDialog(
         backgroundColor: AppColors.surface,
         title: const Text('OPTICAL CONSENT & TELEMETRY'),
         content: Column(
@@ -167,15 +181,21 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
             ),
           ],
         ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('ACCEPT & PROCEED'),
-          ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('DECLINE'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('ACCEPT & PROCEED'),
+            ),
+          ],
+        ),
       ),
-    ) ??
-        true;
+    );
+    // Null (dismissed by any route) is NOT consent.
+    return accepted ?? false;
   }
 
   @override
@@ -196,7 +216,7 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF090B0E),
+      backgroundColor: AppColors.canvas,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _onTap,
@@ -315,23 +335,29 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'TACTICAL STIMULUS CALIBRATION // 2.0s',
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.volt,
+                      Expanded(
+                        child: Text(
+                          'TACTICAL STIMULUS CALIBRATION // 2.0s',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.volt,
+                          ),
                         ),
                       ),
-                      if (_canSkipSponsor)
+                      if (_canSkipSponsor) ...[
+                        const SizedBox(width: AppSpacing.s8),
                         Text(
                           'TAP TO SKIP ▶',
+                          maxLines: 1,
                           style: TextStyle(
                               fontSize: 11, color: AppColors.textSecondary),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: AppSpacing.s8),

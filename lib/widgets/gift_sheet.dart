@@ -60,7 +60,12 @@ class GiftSheetData {
 
   String get resolvedArtworkKey {
     final key = artworkKey ?? (hasPack ? 'crate_reward' : 'envelope_classified');
-    return AssetResolver.resolveModal(key) ?? 'assets/modals/crate_reward.png';
+    // Fall back to the requested artwork family, never cross to the
+    // other family's art (envelope requests must not show the crate).
+    return AssetResolver.resolveModal(key) ??
+        (key.contains('envelope')
+            ? 'assets/modals/envelope_classified.png'
+            : 'assets/modals/crate_reward.png');
   }
 }
 

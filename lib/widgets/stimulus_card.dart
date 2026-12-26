@@ -1,8 +1,9 @@
 import 'dart:math' as math;
 
 // Phase 2: visual-only stimulus renderer. Shape filled with colour,
-// direction arrow beside it. NEVER renders colour/shape text labels —
-// this widget is used only during the memorize phase.
+// direction arrow centred INSIDE the shape with a dark keyline.
+// NEVER renders colour/shape text labels — this widget is used only
+// during the memorize phase.
 
 import 'package:flutter/material.dart';
 
@@ -30,22 +31,17 @@ class StimulusCard extends StatelessWidget {
               color: hexColor(stimulus.color.hex),
             ),
           ),
-          // Direction arrow only — no colour/shape labels, ever.
-          Padding(
-            padding: EdgeInsets.only(left: size * 0.45),
-            child: Text(
-              stimulus.direction.arrow,
-              style: TextStyle(
-                fontSize: size * 0.22,
-                fontWeight: FontWeight.w800,
-                color: AppColors.ice,
-                shadows: const [
-                  Shadow(
-                      color: Colors.black54,
-                      blurRadius: 6,
-                      offset: Offset(0, 2)),
-                ],
-              ),
+          // Direction arrow centred inside the shape — no labels, ever.
+          Text(
+            stimulus.direction.arrow,
+            style: TextStyle(
+              fontSize: size * 0.22,
+              fontWeight: FontWeight.w800,
+              color: AppColors.ice,
+              shadows: const [
+                Shadow(
+                    color: Colors.black54, blurRadius: 6, offset: Offset(0, 2)),
+              ],
             ),
           ),
         ],
@@ -104,11 +100,11 @@ class _StimulusShapePainter extends CustomPainter {
         ));
     }
     canvas.drawPath(path, paint);
-    // Subtle edge so pale colours (ICE) still read on the canvas.
+    // Dark keyline (#05070A) so pale colours (ICE) still read on canvas.
     canvas.drawPath(
       path,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.18)
+        ..color = const Color(0xFF05070A)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5,
     );

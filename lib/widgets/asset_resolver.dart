@@ -117,7 +117,35 @@ abstract final class AssetResolver {
     return null;
   }
 
-  static String? resolveOperativePortrait(String operativeId) {
+  static const Map<String, String> _operativeBaseMap = {
+    'operative_01': 'assets/roster/op_01_base.png',
+    'operative_02': 'assets/roster/op_02_base.png',
+    'operative_03': 'assets/roster/op_03_base.png',
+    'operative_04': 'assets/roster/op_04_base.png',
+    'operative_05': 'assets/roster/op_05_base.png',
+    'op_01': 'assets/roster/op_01_base.png',
+    'op_02': 'assets/roster/op_02_base.png',
+    'op_03': 'assets/roster/op_03_base.png',
+    'op_04': 'assets/roster/op_04_base.png',
+    'op_05': 'assets/roster/op_05_base.png',
+  };
+
+  /// Base portrait underneath equipped layers. When [equippedOutfitId]
+  /// is set, returns the `op_0X_base.png` layer (the outfit PNG is
+  /// composited on top by callers via [resolveOutfit]); otherwise the
+  /// flat portrait.
+  static String? resolveOperativePortrait(
+    String operativeId, {
+    String? equippedOutfitId,
+  }) {
+    if (equippedOutfitId != null && equippedOutfitId.isNotEmpty) {
+      final base = _operativeBaseMap[operativeId];
+      if (base != null) return base;
+      logMismatch(
+        'assets/roster/${operativeId}_base.png',
+        reason: 'operative ID not found in base-portrait lookup map',
+      );
+    }
     final resolved = _operativePortraitMap[operativeId];
     if (resolved == null) {
       logMismatch(

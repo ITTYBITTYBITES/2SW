@@ -1,6 +1,7 @@
 // Phase 2/3: Tunnel Hub (docs/01 §2). One tap to play.
 // Keeps 3-tab bottom bar intact; top-bar portrait button opens Identity sheet.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/audio_service.dart';
@@ -31,7 +32,7 @@ class HubScreen extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final state = controller.state;
-        final theme = opticById(state.activeThemeId);
+        final theme = opticById(controller.effectiveThemeId);
         final clearance = state.clearanceInfo;
         final crateClaimed = state.lastCrateClaim ==
             DateTime.now().toUtc().toIso8601String().substring(0, 10);
@@ -219,6 +220,74 @@ class HubScreen extends StatelessWidget {
                               ],
                             ),
                       ),
+                      const SizedBox(height: AppSpacing.s4),
+                      Text(
+                        'COINS: ${state.coins} · DUST: ${state.dust}',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: AppColors.gold,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                      ),
+                      const SizedBox(height: AppSpacing.s12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(
+                              color: controller.dailyPackAvailableToday
+                                  ? AppColors.cyan
+                                  : AppColors.hairline,
+                              width: 1,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.s16,
+                              vertical: AppSpacing.s12,
+                            ),
+                          ),
+                          onPressed: controller.dailyPackAvailableToday
+                              ? () async {
+                                  final gift =
+                                      await controller.openDailyPack();
+                                  if (!context.mounted) return;
+                                  if (gift != null) {
+                                    controller.audioGateway
+                                        .playSfx(AudioCue.gift);
+                                    controller.triggerHapticMedium();
+                                    await showGiftSheet(
+                                      context,
+                                      gift,
+                                      onEquip: controller.equipOutfit,
+                                      onOpenRig: onOpenRig,
+                                    );
+                                  } else {
+                                    ScaffoldMessenger.of(context)
+                                        .showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                            'Daily pack already opened today.'),
+                                      ),
+                                    );
+                                  }
+                                }
+                              : null,
+                          child: Text(
+                            controller.dailyPackAvailableToday
+                                ? 'DAILY PACK · READY'
+                                : 'DAILY PACK · OPENED TODAY',
+                            style: TextStyle(
+                              color: controller.dailyPackAvailableToday
+                                  ? AppColors.cyan
+                                  : AppColors.textSecondary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
                       const SizedBox(height: AppSpacing.s24),
                       SizedBox(
                         width: double.infinity,
@@ -238,7 +307,11 @@ class HubScreen extends StatelessWidget {
                               vertical: AppSpacing.s12,
                             ),
                           ),
-                          onPressed: () async {
+                          // No rewarded ads on web: disable rather than
+                          // offer a control that always fails.
+                          onPressed: kIsWeb
+                              ? null
+                              : () async {
                             final alreadyClaimedNow =
                                 controller.state.lastCrateClaim ==
                                     DateTime.now()
@@ -295,9 +368,11 @@ class HubScreen extends StatelessWidget {
                               ),
                               const SizedBox(width: AppSpacing.s8),
                               Text(
-                                crateClaimed
-                                    ? 'REWARD CRATE · CLAIMED TODAY'
-                                    : 'REWARD CRATE · READY',
+                                kIsWeb
+                                    ? 'REWARD CRATE · ANDROID APP ONLY'
+                                    : (crateClaimed
+                                        ? 'REWARD CRATE · CLAIMED TODAY'
+                                        : 'REWARD CRATE · READY'),
                                 style: TextStyle(
                                   color: crateClaimed
                                       ? AppColors.textSecondary

@@ -29,13 +29,17 @@ class OperativeAvatarButton extends StatelessWidget {
   final String avatarId;
   final String callsign;
   final double size;
-  final VoidCallback onTap;
+
+  /// Null = display-only (no tap affordance). Callers that show the
+  /// button inside the picker itself must pass null, not an empty
+  /// callback that looks tappable but does nothing.
+  final VoidCallback? onTap;
 
   const OperativeAvatarButton({
     super.key,
     required this.avatarId,
     required this.callsign,
-    required this.onTap,
+    this.onTap,
     this.size = 44,
   });
 
@@ -111,15 +115,41 @@ class _IdentitySheetState extends State<_IdentitySheet> {
 
   Future<void> _saveCallsign() async {
     final trimmed = _callsignController.text.trim();
-    if (trimmed.isEmpty || trimmed.length > 16) {
+    // Docs/02 §1: 3–16 chars, letters/digits/underscore, once per UTC day.
+    if (trimmed.length < 3 || trimmed.length > 16) {
       setState(() {
-        _statusMessage = 'CALLSIGN MUST BE 1–16 CHARACTERS';
+        _statusMessage =
+            'CALLSIGN MUST BE 3–16 CHARACTERS (LETTERS, DIGITS, UNDERSCORE)';
         _statusError = true;
       });
       return;
     }
-    await widget.controller.updateCallsign(trimmed);
+    if (!RegExp(r'^[A-Za-z0-9_]+$').hasMatch(trimmed)) {
+      setState(() {
+        _statusMessage =
+            'CALLSIGN MAY ONLY USE LETTERS, DIGITS AND UNDERSCORE';
+        _statusError = true;
+      });
+      return;
+    }
+    if (widget.controller.callsignChangedToday) {
+      setState(() {
+        _statusMessage =
+            'CALLSIGN ALREADY CHANGED TODAY — TRY AGAIN TOMORROW (UTC)';
+        _statusError = true;
+      });
+      return;
+    }
+    final saved = await widget.controller.updateCallsign(trimmed);
     if (!mounted) return;
+    if (!saved) {
+      setState(() {
+        _statusMessage =
+            'CALLSIGN REJECTED — CHECK LENGTH, CHARACTERS OR DAILY LIMIT';
+        _statusError = true;
+      });
+      return;
+    }
     _callsignController.text = widget.controller.state.callsign;
     setState(() {
       _statusMessage = 'SAVED: ${widget.controller.state.callsign}';
@@ -167,11 +197,12 @@ class _IdentitySheetState extends State<_IdentitySheet> {
             children: [
               Row(
                 children: [
+                  // Display-only header portrait (picker is below);
+                  // no empty tap affordance.
                   OperativeAvatarButton(
                     avatarId: avatarId,
                     callsign: state.callsign,
                     size: 52,
-                    onTap: () {},
                   ),
                   const SizedBox(width: AppSpacing.s12),
                   Expanded(

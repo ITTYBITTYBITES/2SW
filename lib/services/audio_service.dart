@@ -66,6 +66,14 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   Timer? _fadeTimer;
 
   final List<AudioPlayer> _sfxPool = [];
+
+  // All stream subscriptions, cancelled in dispose().
+  StreamSubscription<String>? _globalLogSub;
+  StreamSubscription<String>? _bgmLogSub;
+  StreamSubscription<PlayerState>? _bgmStateSub;
+  final List<StreamSubscription<String>> _voiceLogSubs = [];
+  final List<StreamSubscription<PlayerState>> _voiceStateSubs = [];
+
   static const int _maxSfxVoices = 4;
   final Map<AudioCue, DateTime> _lastCueTimes = {};
   final Map<AudioCue, String> _resolvedSfxPaths = {};
@@ -119,7 +127,7 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     if (_disposed) return;
     await AudioPlayer.global.setAudioContext(_bgmAudioContext);
 
-    AudioPlayer.global.onLog.listen((log) {
+    _globalLogSub = AudioPlayer.global.onLog.listen((log) {
       debugPrint('[AudioPlayer Global Log] $log');
     });
 
@@ -127,10 +135,10 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     await _bgmPlayerPrimary!.setAudioContext(_bgmAudioContext);
     await _bgmPlayerPrimary!.setPlayerMode(PlayerMode.mediaPlayer);
     await _bgmPlayerPrimary!.setReleaseMode(ReleaseMode.loop);
-    _bgmPlayerPrimary!.onLog.listen((log) {
+    _bgmLogSub = _bgmPlayerPrimary!.onLog.listen((log) {
       debugPrint('[BGM Primary Log] $log');
     });
-    _bgmPlayerPrimary!.onPlayerStateChanged.listen((state) async {
+    _bgmStateSub = _bgmPlayerPrimary!.onPlayerStateChanged.listen((state) async {
       Duration? dur;
       try {
         dur = await _bgmPlayerPrimary?.getDuration();
@@ -147,12 +155,12 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
       await p.setAudioContext(_sfxAudioContext);
       await p.setPlayerMode(PlayerMode.lowLatency);
       await p.setReleaseMode(ReleaseMode.stop);
-      p.onLog.listen((log) {
+      _voiceLogSubs.add(p.onLog.listen((log) {
         debugPrint('[SFX Voice $i Log] $log');
-      });
-      p.onPlayerStateChanged.listen((state) {
+      }));
+      _voiceStateSubs.add(p.onPlayerStateChanged.listen((state) {
         debugPrint('[SFX Voice $i State] $state | volume: ${p.volume}');
-      });
+      }));
       _sfxPool.add(p);
     }
   }
@@ -164,6 +172,20 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     _isInActiveRun = false;
     _fadeTimer?.cancel();
     _fadeTimer = null;
+    await _globalLogSub?.cancel();
+    _globalLogSub = null;
+    await _bgmLogSub?.cancel();
+    _bgmLogSub = null;
+    await _bgmStateSub?.cancel();
+    _bgmStateSub = null;
+    for (final sub in _voiceLogSubs) {
+      await sub.cancel();
+    }
+    _voiceLogSubs.clear();
+    for (final sub in _voiceStateSubs) {
+      await sub.cancel();
+    }
+    _voiceStateSubs.clear();
     WidgetsBinding.instance.removeObserver(this);
     await _bgmPlayerPrimary?.dispose();
     _bgmPlayerPrimary = null;

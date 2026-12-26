@@ -109,7 +109,10 @@ class RunEngine {
     }
     final round = currentRound!;
     final wasCorrect = choiceIndex == round.correctIndex;
-    return _recordAnswer(wasCorrect, AnswerOutcome.correct);
+    return _recordAnswer(
+      wasCorrect,
+      wasCorrect ? AnswerOutcome.correct : AnswerOutcome.wrong,
+    );
   }
 
   AnswerOutcome handleTimeout() {
