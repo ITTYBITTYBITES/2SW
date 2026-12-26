@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import '../core/ad_service.dart';
 import '../core/audio_service.dart';
+import '../core/daily_case.dart';
 import '../core/round_factory.dart';
 import '../core/run_engine.dart';
 import '../state/app_controller.dart';
@@ -58,6 +59,19 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// memorize phase (~1–3s), hence 4s rather than a frame-scale value.
   static const Duration _inputBufferWindow = Duration(seconds: 4);
 
+  // --- Pacing hooks (local to this screen; no core changes) ---
+  /// Phase-shift banner text + its 0.6s dismiss timer.
+  String? _bannerText;
+  Timer? _bannerTimer;
+  int _maxDepthSeenThisRun = 1;
+
+  /// Response-time / miss tracking for the ONE debrief callout.
+  DateTime? _questionShownAt;
+  final List<Duration> _responseTimes = [];
+  final Map<String, int> _missedByAttribute = {};
+  final Map<String, int> _missedInk = {}; // colour label -> wrong/timeout count
+  int _timeoutCount = 0;
+
   @override
   void initState() {
     super.initState();
@@ -85,10 +99,24 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   @override
   void dispose() {
     _runToken++;
+    _bannerTimer?.cancel();
     _pulseController.dispose();
     _shakeController.dispose();
     widget.controller.audioGateway.stopGameplayBgm();
     super.dispose();
+  }
+
+  static const List<int> _shiftTiers = [10, 15, 20, 30, 40, 50];
+
+  void _maybeShowShiftBanner(int newDepth) {
+    if (newDepth <= _maxDepthSeenThisRun) return;
+    _maxDepthSeenThisRun = newDepth;
+    if (!_shiftTiers.contains(newDepth)) return;
+    _bannerTimer?.cancel();
+    setState(() => _bannerText = 'DEPTH $newDepth — SIGNAL SHIFT');
+    _bannerTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) setState(() => _bannerText = null);
+    });
   }
 
   Future<void> _playRound(Round round) async {
@@ -98,6 +126,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _selectedChoice = null;
       _tunnelState = TunnelState.memorize;
     });
+    _maybeShowShiftBanner(round.depth);
     // Serial memorize: each stimulus for memorizeSeconds, 180 ms gap.
     for (var i = 0; i < round.stimuli.length; i++) {
       if (token != _runToken || !mounted) return;
@@ -111,6 +140,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
     if (token != _runToken || !mounted) return;
     _engine.showComplete();
+    _questionShownAt = DateTime.now();
     setState(() => _tunnelState = TunnelState.question);
     // Input buffer: a tap queued during the previous feedback window
     // is consumed immediately if still fresh.
@@ -123,7 +153,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         DateTime.now().difference(bufferedAt) <= _inputBufferWindow &&
         buffered >= 0 &&
         buffered < round.choices.length) {
-      await _onAnswer(buffered);
+      await _onAnswer(buffered, fromBuffer: true);
       return;
     }
     // Answer window: timeout counts as wrong.
@@ -135,9 +165,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _onAnswer(int choiceIndex) async {
+  Future<void> _onAnswer(int choiceIndex, {bool fromBuffer = false}) async {
     if (_engine.state != RunState.question) return;
     final isTimeout = choiceIndex < 0;
+    final answerRound = _engine.currentRound;
+    final shownAt = _questionShownAt;
+    _questionShownAt = null;
     final outcome =
         isTimeout ? _engine.handleTimeout() : _engine.submitAnswer(choiceIndex);
     widget.controller.audioGateway.playSfx(
@@ -159,6 +192,22 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _pulseController.forward(from: 0);
     } else {
       _shakeController.forward(from: 0);
+    }
+    // Local debrief stats (response times exclude buffered taps, whose
+    // measured latency would be ~0 and meaningless).
+    if (isTimeout) {
+      _timeoutCount++;
+    } else if (!fromBuffer && shownAt != null) {
+      _responseTimes.add(DateTime.now().difference(shownAt));
+    }
+    if (outcome != AnswerOutcome.correct && answerRound != null) {
+      final attr = answerRound.questionAttribute;
+      _missedByAttribute[attr.name] = (_missedByAttribute[attr.name] ?? 0) + 1;
+      if (attr == Attribute.color) {
+        final ink = answerRound
+            .stimuli[answerRound.targetIndex].color.label;
+        _missedInk[ink] = (_missedInk[ink] ?? 0) + 1;
+      }
     }
     // 650 ms feedback, then advance / breach / over.
     await Future<void>.delayed(const Duration(milliseconds: 650));
@@ -204,6 +253,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       result: result,
       runMultiplier: _runMultiplier,
       isCaseRun: widget.isCaseRun,
+      callout: _runCallout(),
     );
     if (!mounted) return;
     // Post-dismiss interstitial gate hook (docs/01 §7). NoOp in Phase 2.
@@ -226,6 +276,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       Navigator.of(context).pop(true);
     } else if (action == DebriefAction.runAgain) {
       _finishing = false;
+      _resetRunTracking();
       // Recompute config for the replay: consume a just-armed daily
       // double (set when the finished run cleared the case) and pick
       // up current shields/multiplier instead of reusing stale finals.
@@ -310,6 +361,58 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
+  void _resetRunTracking() {
+    _responseTimes.clear();
+    _missedByAttribute.clear();
+    _missedInk.clear();
+    _timeoutCount = 0;
+    _questionShownAt = null;
+    _maxDepthSeenThisRun = 1;
+    _bannerTimer?.cancel();
+    _bannerText = null;
+  }
+
+  /// ONE actionable debrief callout (docs-style) most-missed
+  /// attribute/ink first, else fastest split, else timeout note.
+  String? _runCallout() {
+    if (_missedInk.isNotEmpty) {
+      final worstInk = _missedInk.entries
+          .reduce((a, b) => a.value >= b.value ? a : b);
+      if (worstInk.value >= 2) {
+        return 'Most missed: ${worstInk.key} ink — slow down on colour reads next run.';
+      }
+    }
+    if (_missedByAttribute.isNotEmpty) {
+      final worst = _missedByAttribute.entries
+          .reduce((a, b) => a.value >= b.value ? a : b);
+      if (worst.value >= 2) {
+        return 'Most missed: ${worst.key.toUpperCase()} reads (${worst.value}) — drill that attribute next run.';
+      }
+    }
+    if (_responseTimes.isNotEmpty) {
+      var fastest = _responseTimes.first;
+      for (final t in _responseTimes) {
+        if (t < fastest) fastest = t;
+      }
+      return 'Fastest split: ${(fastest.inMilliseconds / 1000).toStringAsFixed(2)}s — chase a new PB depth.';
+    }
+    if (_timeoutCount > 0) {
+      return '$_timeoutCount timed out — answer sooner: trust the first read.';
+    }
+    return null;
+  }
+
+  /// Depth target of the active Daily Case (depth-based kinds only).
+  int? get _caseDepthTarget {
+    if (!widget.isCaseRun) return null;
+    return switch (widget.controller.todaysCase.kind) {
+      DailyChallengeKind.reachDepth12 => 12,
+      DailyChallengeKind.reachDepth15 => 15,
+      DailyChallengeKind.cleanDepth10 => 10,
+      _ => null,
+    };
+  }
+
   /// Grid taps: answer immediately in the question phase; queue
   /// (buffer) taps landing in the feedback/transition window.
   void _handlePick(int index) {
@@ -345,6 +448,16 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     final speedFactor = (depth / 30).clamp(0.2, 1.0);
     final heat = _streakHeat;
     final heatColor = _heatColor(heat);
+    // PB / Case chase marker: within 3 depth below the target.
+    final bestDepth = widget.controller.state.bestDepth;
+    final caseTarget = _caseDepthTarget;
+    final nearBest = bestDepth > 0 && depth >= bestDepth - 3 && depth < bestDepth;
+    final nearCase =
+        caseTarget != null && depth >= caseTarget - 3 && depth < caseTarget;
+    final chaseMarker = [
+      if (nearCase) 'CASE PUSH ★',
+      if (nearBest) 'PB CHASE ★',
+    ].join(' · ');
 
     return PopScope(
       canPop: false,
@@ -435,6 +548,18 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                               style: TextStyle(
                                   color: AppColors.crimson, fontSize: 16),
                             ),
+                            if (chaseMarker.isNotEmpty)
+                              Text(
+                                chaseMarker,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.gold,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -526,6 +651,35 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
               ),
             ),
           ),
+          if (_bannerText != null)
+            Positioned(
+              top: 92,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s16,
+                        vertical: AppSpacing.s8),
+                    decoration: BoxDecoration(
+                      color: AppColors.canvas.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppColors.volt, width: 1),
+                    ),
+                    child: Text(
+                      _bannerText!,
+                      style: TextStyle(
+                        color: AppColors.volt,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.6,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
       ),
