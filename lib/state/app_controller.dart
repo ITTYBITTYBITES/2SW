@@ -402,6 +402,11 @@ class AppController extends ChangeNotifier {
     final beforeClearance = _state.clearance.id;
     final beforeBestStreak = _state.bestStreak;
     final beforePrestige = _state.clearanceInfo.prestigeStars;
+    // Exact coin balance before ANY grant this banking pass (run coins,
+    // cadence, pack bonuses, punchcard completion). The gift sheet
+    // displays this delta verbatim, so display can never drift from
+    // the real balance change.
+    final coinsBeforeRun = _state.coins;
     final now = DateTime.now();
     final today = utcDayKey(now);
     final lastActivity = _lastActivityDay;
@@ -512,21 +517,23 @@ class AppController extends ChangeNotifier {
       claimedMilestoneIds: claimed,
     );
 
-    // Packs: case > depth tier > 7-day streak > comeback (all earned
-    // packs are applied; the sheet shows the highest-priority one).
+    // Packs: EVERY earned pack opens and applies (case / depth tier /
+    // 7-day streak / comeback can coincide in one run — earlier code
+    // used `pack ??= openOne(...)`, which silently dropped every pack
+    // after the first). `pack` keeps the highest-priority one for the
+    // sheet; coin display below uses the exact balance delta, so
+    // multi-pack coin totals are reported correctly either way.
     PackResult? pack;
-    PackResult openOne(PackSource source) {
+    void openOne(PackSource source) {
       final opened = _packEngine.openPack(_state, source);
       _state = _packEngine.applyPackResult(_state, opened);
-      return opened;
+      pack ??= opened;
     }
 
-    if (result.caseCleared) pack = openOne(PackSource.casePack);
-    if (crossedTiers.isNotEmpty) pack ??= openOne(PackSource.depth);
-    if (cadenceGranted && streakDays == 7) {
-      pack ??= openOne(PackSource.streak7);
-    }
-    if (comeback) pack ??= openOne(PackSource.comeback);
+    if (result.caseCleared) openOne(PackSource.casePack);
+    if (crossedTiers.isNotEmpty) openOne(PackSource.depth);
+    if (cadenceGranted && streakDays == 7) openOne(PackSource.streak7);
+    if (comeback) openOne(PackSource.comeback);
 
     // One punchcard stamp per UTC day for completing a run (docs/03 §5).
     _state = _stampPunchcard(_state, todayKey: today);
@@ -591,7 +598,10 @@ class AppController extends ChangeNotifier {
       paletteName:
       cadenceGranted && streakDays == 7 ? 'RETURN SIGNAL' : null,
       pack: pack,
-      coinsEarned: coinsGranted + (pack?.coinsGained ?? 0),
+      // Exact delta incl. run coins + cadence + ALL pack bonuses +
+      // punchcard completion bonus (if the 5th stamp landed this run).
+      // `coinsGranted` alone under-reported by the pack/punchcard coins.
+      coinsEarned: _state.coins - coinsBeforeRun,
       setName: packedOp?.name,
       setCompletionAfter: setCompletionAfter,
     );
