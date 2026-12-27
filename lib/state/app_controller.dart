@@ -25,6 +25,7 @@ import '../services/ad_service.dart' as live_ads;
 import '../services/audio_service.dart' as live_audio;
 import '../services/billing_service.dart' as live_billing;
 import '../services/leaderboard_service.dart' as live_lb;
+import '../services/web_storage.dart';
 
 class AppController extends ChangeNotifier {
   GameState _state = const GameState();
@@ -128,7 +129,10 @@ class AppController extends ChangeNotifier {
     }
     try {
       if (kIsWeb) {
-        _storage = MemoryStorageService(); // localStorage adapter: Phase 4
+        // localStorage-backed web storage (conditional import; the
+        // factory falls back to MemoryStorageService if localStorage
+        // is unavailable, so web launch never bricks).
+        _storage = createWebStorage();
       } else {
         final dir = await getApplicationDocumentsDirectory();
         _storage = FileStorageService(dir.path);
