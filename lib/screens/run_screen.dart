@@ -3,11 +3,13 @@
 // or game math live here beyond sequencing its phases.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../core/ad_service.dart';
 import '../core/audio_service.dart';
+import '../core/daily_case.dart';
 import '../core/round_factory.dart';
 import '../core/run_engine.dart';
 import '../state/app_controller.dart';
@@ -28,7 +30,7 @@ class RunScreen extends StatefulWidget {
   State<RunScreen> createState() => _RunScreenState();
 }
 
-class _RunScreenState extends State<RunScreen> {
+class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   // Mutable (not final): RUN AGAIN builds a fresh engine so a newly
   // armed daily-double / changed entitlements apply to the replay.
   late RunEngine _engine;
@@ -39,9 +41,48 @@ class _RunScreenState extends State<RunScreen> {
   int? _selectedChoice;
   bool _finishing = false;
 
+  // --- Game-feel animations (visual only; engine timing untouched) ---
+  /// 55ms scale-pulse on correct taps (spec: 40–60ms shutter snap).
+  late final AnimationController _pulseController;
+  /// Tight horizontal shake on wrong taps.
+  late final AnimationController _shakeController;
+
+  // --- Input buffer ---
+  /// A tap landing during the feedback/transition window, consumed by
+  /// the next question (one-shot) — fast players don't drop inputs.
+  int? _bufferedChoice;
+  DateTime? _bufferedAt;
+
+  /// Buffered taps are queued only during the short feedback/transition
+  /// window, then consumed one-shot at the next question. The window
+  /// must cover the remainder of feedback plus the next round's
+  /// memorize phase (~1–3s), hence 4s rather than a frame-scale value.
+  static const Duration _inputBufferWindow = Duration(seconds: 4);
+
+  // --- Pacing hooks (local to this screen; no core changes) ---
+  /// Phase-shift banner text + its 0.6s dismiss timer.
+  String? _bannerText;
+  Timer? _bannerTimer;
+  int _maxDepthSeenThisRun = 1;
+
+  /// Response-time / miss tracking for the ONE debrief callout.
+  DateTime? _questionShownAt;
+  final List<Duration> _responseTimes = [];
+  final Map<String, int> _missedByAttribute = {};
+  final Map<String, int> _missedInk = {}; // colour label -> wrong/timeout count
+  int _timeoutCount = 0;
+
   @override
   void initState() {
     super.initState();
+    _pulseController = AnimationController(
+      duration: const Duration(milliseconds: 55),
+      vsync: this,
+    );
+    _shakeController = AnimationController(
+      duration: const Duration(milliseconds: 220),
+      vsync: this,
+    );
     widget.controller.audioGateway.startGameplayBgm();
     final config = widget.controller.runConfig(isCaseRun: widget.isCaseRun);
     _runMultiplier = config.multiplier;
@@ -58,8 +99,24 @@ class _RunScreenState extends State<RunScreen> {
   @override
   void dispose() {
     _runToken++;
+    _bannerTimer?.cancel();
+    _pulseController.dispose();
+    _shakeController.dispose();
     widget.controller.audioGateway.stopGameplayBgm();
     super.dispose();
+  }
+
+  static const List<int> _shiftTiers = [10, 15, 20, 30, 40, 50];
+
+  void _maybeShowShiftBanner(int newDepth) {
+    if (newDepth <= _maxDepthSeenThisRun) return;
+    _maxDepthSeenThisRun = newDepth;
+    if (!_shiftTiers.contains(newDepth)) return;
+    _bannerTimer?.cancel();
+    setState(() => _bannerText = 'DEPTH $newDepth — SIGNAL SHIFT');
+    _bannerTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) setState(() => _bannerText = null);
+    });
   }
 
   Future<void> _playRound(Round round) async {
@@ -69,6 +126,7 @@ class _RunScreenState extends State<RunScreen> {
       _selectedChoice = null;
       _tunnelState = TunnelState.memorize;
     });
+    _maybeShowShiftBanner(round.depth);
     // Serial memorize: each stimulus for memorizeSeconds, 180 ms gap.
     for (var i = 0; i < round.stimuli.length; i++) {
       if (token != _runToken || !mounted) return;
@@ -82,7 +140,22 @@ class _RunScreenState extends State<RunScreen> {
     }
     if (token != _runToken || !mounted) return;
     _engine.showComplete();
+    _questionShownAt = DateTime.now();
     setState(() => _tunnelState = TunnelState.question);
+    // Input buffer: a tap queued during the previous feedback window
+    // is consumed immediately if still fresh.
+    final buffered = _bufferedChoice;
+    final bufferedAt = _bufferedAt;
+    _bufferedChoice = null;
+    _bufferedAt = null;
+    if (buffered != null &&
+        bufferedAt != null &&
+        DateTime.now().difference(bufferedAt) <= _inputBufferWindow &&
+        buffered >= 0 &&
+        buffered < round.choices.length) {
+      await _onAnswer(buffered, fromBuffer: true);
+      return;
+    }
     // Answer window: timeout counts as wrong.
     await Future<void>.delayed(
         Duration(milliseconds: (round.answerWindowSeconds * 1000).round()));
@@ -92,9 +165,12 @@ class _RunScreenState extends State<RunScreen> {
     }
   }
 
-  Future<void> _onAnswer(int choiceIndex) async {
+  Future<void> _onAnswer(int choiceIndex, {bool fromBuffer = false}) async {
     if (_engine.state != RunState.question) return;
     final isTimeout = choiceIndex < 0;
+    final answerRound = _engine.currentRound;
+    final shownAt = _questionShownAt;
+    _questionShownAt = null;
     final outcome =
         isTimeout ? _engine.handleTimeout() : _engine.submitAnswer(choiceIndex);
     widget.controller.audioGateway.playSfx(
@@ -112,6 +188,27 @@ class _RunScreenState extends State<RunScreen> {
           ? TunnelState.correct
           : TunnelState.wrong;
     });
+    if (outcome == AnswerOutcome.correct) {
+      _pulseController.forward(from: 0);
+    } else {
+      _shakeController.forward(from: 0);
+    }
+    // Local debrief stats (response times exclude buffered taps, whose
+    // measured latency would be ~0 and meaningless).
+    if (isTimeout) {
+      _timeoutCount++;
+    } else if (!fromBuffer && shownAt != null) {
+      _responseTimes.add(DateTime.now().difference(shownAt));
+    }
+    if (outcome != AnswerOutcome.correct && answerRound != null) {
+      final attr = answerRound.questionAttribute;
+      _missedByAttribute[attr.name] = (_missedByAttribute[attr.name] ?? 0) + 1;
+      if (attr == Attribute.color) {
+        final ink = answerRound
+            .stimuli[answerRound.targetIndex].color.label;
+        _missedInk[ink] = (_missedInk[ink] ?? 0) + 1;
+      }
+    }
     // 650 ms feedback, then advance / breach / over.
     await Future<void>.delayed(const Duration(milliseconds: 650));
     if (!mounted) return;
@@ -141,6 +238,8 @@ class _RunScreenState extends State<RunScreen> {
   Future<void> _finishRun() async {
     if (_finishing) return;
     _finishing = true;
+    _bufferedChoice = null;
+    _bufferedAt = null;
     final result = _engine.result();
     if (result.caseCleared) {
       widget.controller.audioGateway.playSfx(AudioCue.caseCleared);
@@ -154,6 +253,7 @@ class _RunScreenState extends State<RunScreen> {
       result: result,
       runMultiplier: _runMultiplier,
       isCaseRun: widget.isCaseRun,
+      callout: _runCallout(),
     );
     if (!mounted) return;
     // Post-dismiss interstitial gate hook (docs/01 §7). NoOp in Phase 2.
@@ -176,6 +276,7 @@ class _RunScreenState extends State<RunScreen> {
       Navigator.of(context).pop(true);
     } else if (action == DebriefAction.runAgain) {
       _finishing = false;
+      _resetRunTracking();
       // Recompute config for the replay: consume a just-armed daily
       // double (set when the finished run cleared the case) and pick
       // up current shields/multiplier instead of reusing stale finals.
@@ -260,12 +361,103 @@ class _RunScreenState extends State<RunScreen> {
     }
   }
 
+  void _resetRunTracking() {
+    _responseTimes.clear();
+    _missedByAttribute.clear();
+    _missedInk.clear();
+    _timeoutCount = 0;
+    _questionShownAt = null;
+    _maxDepthSeenThisRun = 1;
+    _bannerTimer?.cancel();
+    _bannerText = null;
+  }
+
+  /// ONE actionable debrief callout (docs-style) most-missed
+  /// attribute/ink first, else fastest split, else timeout note.
+  String? _runCallout() {
+    if (_missedInk.isNotEmpty) {
+      final worstInk = _missedInk.entries
+          .reduce((a, b) => a.value >= b.value ? a : b);
+      if (worstInk.value >= 2) {
+        return 'Most missed: ${worstInk.key} ink — slow down on colour reads next run.';
+      }
+    }
+    if (_missedByAttribute.isNotEmpty) {
+      final worst = _missedByAttribute.entries
+          .reduce((a, b) => a.value >= b.value ? a : b);
+      if (worst.value >= 2) {
+        return 'Most missed: ${worst.key.toUpperCase()} reads (${worst.value}) — drill that attribute next run.';
+      }
+    }
+    if (_responseTimes.isNotEmpty) {
+      var fastest = _responseTimes.first;
+      for (final t in _responseTimes) {
+        if (t < fastest) fastest = t;
+      }
+      return 'Fastest split: ${(fastest.inMilliseconds / 1000).toStringAsFixed(2)}s — chase a new PB depth.';
+    }
+    if (_timeoutCount > 0) {
+      return '$_timeoutCount timed out — answer sooner: trust the first read.';
+    }
+    return null;
+  }
+
+  /// Depth target of the active Daily Case (depth-based kinds only).
+  int? get _caseDepthTarget {
+    if (!widget.isCaseRun) return null;
+    return switch (widget.controller.todaysCase.kind) {
+      DailyChallengeKind.reachDepth12 => 12,
+      DailyChallengeKind.reachDepth15 => 15,
+      DailyChallengeKind.cleanDepth10 => 10,
+      _ => null,
+    };
+  }
+
+  /// Grid taps: answer immediately in the question phase; queue
+  /// (buffer) taps landing in the feedback/transition window.
+  void _handlePick(int index) {
+    if (_engine.state == RunState.question) {
+      _onAnswer(index);
+    } else if (_engine.state == RunState.feedback) {
+      _bufferedChoice = index;
+      _bufferedAt = DateTime.now();
+    }
+  }
+
+  /// Streak heat level (visual only): 0 none, 1 >=6, 2 >=10, 3 >=15.
+  int get _streakHeat {
+    final streak = _engine.streak;
+    if (streak >= 15) return 3;
+    if (streak >= 10) return 2;
+    if (streak >= 6) return 1;
+    return 0;
+  }
+
+  Color _heatColor(int heat) => switch (heat) {
+        1 => AppColors.gold,
+        2 => AppColors.solaris,
+        3 => AppColors.crimson,
+        _ => AppColors.hairline,
+      };
+
   @override
   Widget build(BuildContext context) {
     final theme = opticById(widget.controller.effectiveThemeId);
     final round = _engine.currentRound;
     final depth = round?.depth ?? _engine.depth;
     final speedFactor = (depth / 30).clamp(0.2, 1.0);
+    final heat = _streakHeat;
+    final heatColor = _heatColor(heat);
+    // PB / Case chase marker: within 3 depth below the target.
+    final bestDepth = widget.controller.state.bestDepth;
+    final caseTarget = _caseDepthTarget;
+    final nearBest = bestDepth > 0 && depth >= bestDepth - 3 && depth < bestDepth;
+    final nearCase =
+        caseTarget != null && depth >= caseTarget - 3 && depth < caseTarget;
+    final chaseMarker = [
+      if (nearCase) 'CASE PUSH ★',
+      if (nearBest) 'PB CHASE ★',
+    ].join(' · ');
 
     return PopScope(
       canPop: false,
@@ -286,7 +478,19 @@ class _RunScreenState extends State<RunScreen> {
           SafeArea(
             // Scroll fallback for short/narrow screens: content can
             // exceed the viewport height instead of overflowing.
-            child: LayoutBuilder(
+            child: AnimatedBuilder(
+              animation: _shakeController,
+              builder: (context, child) {
+                final t = _shakeController.value;
+                final dx = _shakeController.isAnimating
+                    ? 8 * math.sin(t * math.pi * 6) * (1 - t)
+                    : 0.0;
+                return Transform.translate(
+                  offset: Offset(dx, 0),
+                  child: child,
+                );
+              },
+              child: LayoutBuilder(
               builder: (context, constraints) => SingleChildScrollView(
                 child: ConstrainedBox(
                   constraints:
@@ -295,9 +499,27 @@ class _RunScreenState extends State<RunScreen> {
             child: Column(
               children: [
                 // HUD: EXIT · DEPTH · DISTRICT · SHIELDS · XP
-                Padding(
+                // Streak heat: border glow escalates at streak 6/10/15+.
+                Container(
+                  margin: const EdgeInsets.fromLTRB(
+                      AppSpacing.s8, AppSpacing.s8, AppSpacing.s8, 0),
                   padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.s16, vertical: AppSpacing.s8),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: heat == 0 ? AppColors.hairline : heatColor,
+                      width: heat == 0 ? 1 : 1.5,
+                    ),
+                    boxShadow: heat == 0
+                        ? null
+                        : [
+                            BoxShadow(
+                              color: heatColor.withValues(alpha: 0.45),
+                              blurRadius: 8.0 + heat * 4,
+                            ),
+                          ],
+                  ),
                   child: Row(
                     children: [
                       TextButton(
@@ -326,6 +548,18 @@ class _RunScreenState extends State<RunScreen> {
                               style: TextStyle(
                                   color: AppColors.crimson, fontSize: 16),
                             ),
+                            if (chaseMarker.isNotEmpty)
+                              Text(
+                                chaseMarker,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.gold,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -362,15 +596,36 @@ class _RunScreenState extends State<RunScreen> {
                 if (round != null && _engine.state == RunState.question)
                   _QuestionPrompt(round: round),
                 if (round != null && _engine.state == RunState.feedback)
-                  StimulusCard(stimulus: round.stimuli[_stimulusIndex]),
+                  AnimatedBuilder(
+                    animation: _pulseController,
+                    builder: (context, child) {
+                      final pulse =
+                          math.sin(_pulseController.value * math.pi);
+                      return Transform.scale(
+                        scale: 1 + 0.06 * pulse,
+                        child: child,
+                      );
+                    },
+                    child: StimulusCard(
+                        stimulus: round.stimuli[_stimulusIndex]),
+                  ),
                 const Spacer(),
                 // Timer caption (visual only; the engine owns timing).
                 if (round != null)
                   Text(
-                    _engine.state == RunState.showing
-                        ? 'MEMORIZE · ${round.memorizeSeconds.toStringAsFixed(2)}s'
-                        : 'ANSWER',
-                    style: Theme.of(context).textTheme.labelLarge,
+                    [
+                      if (_engine.state == RunState.showing)
+                        'MEMORIZE · ${round.memorizeSeconds.toStringAsFixed(2)}s'
+                      else if (_bufferedChoice != null)
+                        'ANSWER BUFFERED'
+                      else
+                        'ANSWER',
+                      if (_engine.streak > 0) 'STREAK ×${_engine.streak}',
+                      if (heat > 0) 'HEAT ${'▲' * heat}',
+                    ].join(' · '),
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: heat == 0 ? null : heatColor,
+                        ),
                   ),
                 const SizedBox(height: AppSpacing.s16),
                 if (round != null &&
@@ -383,7 +638,8 @@ class _RunScreenState extends State<RunScreen> {
                       round: round,
                       selected: _selectedChoice,
                       enabled: _engine.state == RunState.question,
-                      onPick: _onAnswer,
+                      bufferTaps: _engine.state == RunState.feedback,
+                      onPick: _handlePick,
                     ),
                   ),
                 const SizedBox(height: AppSpacing.s24),
@@ -392,8 +648,38 @@ class _RunScreenState extends State<RunScreen> {
                   ),
                 ),
               ),
+              ),
             ),
           ),
+          if (_bannerText != null)
+            Positioned(
+              top: 92,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s16,
+                        vertical: AppSpacing.s8),
+                    decoration: BoxDecoration(
+                      color: AppColors.canvas.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppColors.volt, width: 1),
+                    ),
+                    child: Text(
+                      _bannerText!,
+                      style: TextStyle(
+                        color: AppColors.volt,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.6,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
       ),
@@ -433,12 +719,17 @@ class _ChoiceGrid extends StatelessWidget {
   final Round round;
   final int? selected;
   final bool enabled;
+
+  /// When true (feedback window), taps are captured as buffered input
+  /// by the parent instead of being dropped.
+  final bool bufferTaps;
   final void Function(int) onPick;
 
   const _ChoiceGrid({
     required this.round,
     required this.selected,
     required this.enabled,
+    this.bufferTaps = false,
     required this.onPick,
   });
 
@@ -461,7 +752,7 @@ class _ChoiceGrid extends StatelessWidget {
         final showCorrect = !enabled && index == round.correctIndex;
         final showWrong = !enabled && isSelected && !showCorrect;
         return InkWell(
-          onTap: enabled ? () => onPick(index) : null,
+          onTap: (enabled || bufferTaps) ? () => onPick(index) : null,
           child: Container(
             alignment: Alignment.center,
             decoration: BoxDecoration(

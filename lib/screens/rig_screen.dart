@@ -13,10 +13,12 @@ import '../core/billing_service.dart';
 import '../core/game_state.dart';
 import '../core/pack_engine.dart';
 import '../core/roster_catalog.dart';
+import '../core/round_factory.dart';
 import '../services/audio_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/asset_resolver.dart';
+import '../widgets/stimulus_card.dart';
 import '../widgets/ui_helpers.dart';
 
 class RigScreen extends StatefulWidget {
@@ -34,10 +36,15 @@ class _RigScreenState extends State<RigScreen> {
   List<StoreProductDetails> _productDetails = const [];
   Rarity _forgeRarity = Rarity.common;
 
+  /// Live optic preview: last tapped theme (locked taps preview here
+  /// instead of doing nothing).
+  OpticTheme? _previewTheme;
+
   @override
   void initState() {
     super.initState();
     _loadPrices();
+    _previewTheme = opticById(widget.controller.effectiveThemeId);
   }
 
   @override
@@ -259,21 +266,23 @@ class _RigScreenState extends State<RigScreen> {
                           children: [
                             InkWell(
                               customBorder: const CircleBorder(),
-                              onTap: eligible
-                                  ? () async {
-                                      await widget.controller
-                                          .selectTheme(theme.id);
-                                      if (!context.mounted) return;
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                              'Optic theme set: ${theme.name}'),
-                                          duration: const Duration(seconds: 1),
-                                        ),
-                                      );
-                                    }
-                                  : null,
+                              onTap: () async {
+                                // Every tap updates the live preview;
+                                // locked themes stop there (preview
+                                // before unlock/trial), eligible ones
+                                // also become active as before.
+                                setState(() => _previewTheme = theme);
+                                if (!eligible) return;
+                                await widget.controller.selectTheme(theme.id);
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content:
+                                        Text('Optic theme set: ${theme.name}'),
+                                    duration: const Duration(seconds: 1),
+                                  ),
+                                );
+                              },
                               child: Container(
                                 width: 56,
                                 height: 56,
@@ -282,7 +291,9 @@ class _RigScreenState extends State<RigScreen> {
                                   border: Border.all(
                                     color: selected
                                         ? theme.color
-                                        : AppColors.hairline,
+                                        : (_previewTheme?.id == theme.id
+                                            ? theme.secondary
+                                            : AppColors.hairline),
                                     width: selected ? 2 : 1,
                                   ),
                                   color: eligible
@@ -380,6 +391,8 @@ class _RigScreenState extends State<RigScreen> {
                       );
                     }).toList(),
                   ),
+                  if (_previewTheme != null)
+                    _buildOpticPreview(context, _previewTheme!, state),
                   const SectionHeader('DUST FORGE'),
                   Text(
                     'DUST: ${state.dust} · Forge a random unowned piece of the chosen rarity.',
@@ -588,6 +601,159 @@ class _RigScreenState extends State<RigScreen> {
       },
     );
   }
+  /// Nearest bundled stimulus ink for a theme id (preview only).
+  StimulusColor _previewInkFor(String themeId) => switch (themeId) {
+        'cyan' => StimulusColor.cyan,
+        'gold' => StimulusColor.gold,
+        'violet' => StimulusColor.violet,
+        'crimson' => StimulusColor.red,
+        'solaris' => StimulusColor.gold,
+        'chronos' => StimulusColor.violet,
+        'ice' => StimulusColor.ice,
+        _ => StimulusColor.volt,
+      };
+
+  /// Compact live optic preview: theme arrow + dark keyline over the
+  /// ink, plus contrast swatches — shown before unlock/trial.
+  Widget _buildOpticPreview(
+    BuildContext context,
+    OpticTheme theme,
+    GameState state,
+  ) {
+    final eligible = _themeEligible(theme, state);
+    final selected = widget.controller.effectiveThemeId == theme.id;
+    final trialable =
+        !kIsWeb && !eligible && (theme.seasonOnly || theme.unlockXp > 0);
+    final contrastColors = [
+      AppColors.canvas,
+      AppColors.surface,
+      theme.color,
+      theme.secondary,
+      AppColors.textPrimary,
+    ];
+    return Container(
+      margin: const EdgeInsets.only(top: AppSpacing.s12),
+      padding: const EdgeInsets.all(AppSpacing.s16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.color, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'LIVE PREVIEW · ${theme.name}',
+                  style: TextStyle(
+                    color: theme.color,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                tooltip: 'Close preview',
+                onPressed: () => setState(() => _previewTheme = null),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Center(
+            child: StimulusCard(
+              size: 168,
+              stimulus: Stimulus(
+                color: _previewInkFor(theme.id),
+                shape: StimulusShape.hexagon,
+                direction: StimulusDirection.right,
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Row(
+            children: [
+              Text('INK CONTRAST',
+                  style: Theme.of(context).textTheme.labelLarge),
+              const SizedBox(width: AppSpacing.s12),
+              Wrap(
+                spacing: AppSpacing.s4,
+                children: contrastColors
+                    .map(
+                      (c) => Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          color: c,
+                          border:
+                              Border.all(color: AppColors.hairline, width: 1),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Text(
+            selected
+                ? 'ACTIVE'
+                : eligible
+                    ? 'UNLOCKED — tap SET ACTIVE to equip'
+                    : 'LOCKED · ${_themeCaption(theme, eligible, selected)}',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: selected ? AppColors.volt : AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Row(
+            children: [
+              if (eligible && !selected)
+                FilledButton(
+                  onPressed: () async {
+                    await widget.controller.selectTheme(theme.id);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Optic theme set: ${theme.name}'),
+                        duration: const Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                  child: const Text('SET ACTIVE'),
+                ),
+              if (trialable) ...[
+                const SizedBox(width: AppSpacing.s8),
+                OutlinedButton(
+                  onPressed: () async {
+                    final success =
+                        await widget.controller.grantTrial(theme.id);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(success
+                            ? '24h trial unlocked for ${theme.name}!'
+                            : 'Trial ad unavailable.'),
+                      ),
+                    );
+                  },
+                  child: const Text('TRY 24H'),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+
 }
 
 class _ProductRow extends StatelessWidget {

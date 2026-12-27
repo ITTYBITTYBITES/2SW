@@ -78,6 +78,10 @@ Future<DebriefAction> showDebrief(
   required RunResult result,
   required int runMultiplier,
   required bool isCaseRun,
+
+  /// ONE actionable callout from the just-finished run (fastest split /
+  /// most-missed attribute), tracked locally by RunScreen.
+  String? callout,
 }) async {
   final offer = rewardedOffer(
     surface: RewardedSurface.doubleXp,
@@ -106,6 +110,17 @@ Future<DebriefAction> showDebrief(
           if (isCaseRun)
             _DebriefRow(
                 'CASE', result.caseCleared ? '✓ CLEARED' : '✗ NOT CLEARED'),
+          if (callout != null) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Text(
+              callout!,
+              style: TextStyle(
+                color: AppColors.gold,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ],
       ),
       actions: [

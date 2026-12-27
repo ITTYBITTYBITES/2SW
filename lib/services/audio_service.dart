@@ -1,7 +1,10 @@
-// Phase 3: Live Audio Gateway implementation using AudioPlayers (Godot Audio Manager parity).
-// Canonical 6-track alternating corridor playlist, isolated BGM (mediaPlayer) & SFX (lowLatency)
-// players/audio contexts, .ogg/.wav resolution, rootBundle BytesSource -> cached DeviceFileSource
-// fallback, haptics respecting user settings, and explicit dispose().
+// Phase 3 + seamless-loop polish: Live Audio Gateway (AudioPlayers).
+// BGM bed lives on a DEDICATED looping player (mediaPlayer, native
+// ReleaseMode.loop) completely separate from the one-shot SFX pool
+// (lowLatency voices). The looping source is loaded once and then
+// pause()/resume()'d across run transitions — never stopped, rebuilt,
+// or re-decoded between runs — so the loop continues seamlessly.
+// updateSettings() only adjusts volumes on the live players.
 // 440Hz procedural tone is strictly restricted to manual debug invocation only.
 
 import 'dart:async';
@@ -59,7 +62,15 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   bool _isPlayingBgm = false;
   bool _isInActiveRun = false;
   bool _disposed = false;
-  bool _pendingSlotAdvance = false;
+
+  /// Track currently loaded on the dedicated BGM player (its native
+  /// loop is continuous; run transitions pause/resume this source).
+  String? _loadedBgmTrack;
+
+  /// Brief fade used ONLY on run start/stop transitions (120ms) to mask
+  /// any encoder-padding seam the native loop may expose. The loop
+  /// itself is never restarted to achieve this.
+  static const Duration _loopCrossfade = Duration(milliseconds: 120);
 
   AudioPlayer? _bgmPlayerPrimary;
   AudioPlayer? _testSynthPlayer;
@@ -134,6 +145,8 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     _bgmPlayerPrimary = AudioPlayer(playerId: 'bgm_primary');
     await _bgmPlayerPrimary!.setAudioContext(_bgmAudioContext);
     await _bgmPlayerPrimary!.setPlayerMode(PlayerMode.mediaPlayer);
+    // Native gapless looping: the player loops the loaded source
+    // itself — we never restart playback from completion callbacks.
     await _bgmPlayerPrimary!.setReleaseMode(ReleaseMode.loop);
     _bgmLogSub = _bgmPlayerPrimary!.onLog.listen((log) {
       debugPrint('[BGM Primary Log] $log');
@@ -354,31 +367,38 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     _isInActiveRun = true;
     if (!_settings.music || _settings.musicVolume <= 0.0001) return;
 
-    if (_isPlayingBgm && _bgmPlayerPrimary?.state == PlayerState.playing) {
-      return;
-    }
-
-    if (_pendingSlotAdvance) {
-      _currentSlot = (_currentSlot + 1) % _bgmTracks.length;
-      _pendingSlotAdvance = false;
-    }
-
-    _isPlayingBgm = true;
-    _fadeTimer?.cancel();
-
-    final trackPath = _bgmTracks[_currentSlot];
-    final effectiveVol = _settings.musicVolume;
-    debugPrint(
-      '[AudioGateway BGM] Starting Slot ${_currentSlot + 1} ($trackPath) at vol $effectiveVol',
-    );
-
     final player = _bgmPlayerPrimary;
     if (player == null) {
-      _isPlayingBgm = false;
       debugPrint('[AudioGateway BGM] ERROR: _bgmPlayerPrimary is null (not initialized)');
       return;
     }
 
+    // Already looping (e.g. re-entering a run, or settings toggled):
+    // just re-sync volume on the live player — never restart/rebuild.
+    if (_isPlayingBgm && player.state == PlayerState.playing) {
+      _syncVolumes();
+      return;
+    }
+
+    _fadeTimer?.cancel();
+    final effectiveVol = _settings.musicVolume;
+
+    // Same source still loaded from a previous run: resume() keeps the
+    // native loop continuous with no re-decode gap.
+    if (_loadedBgmTrack != null &&
+        _loadedBgmTrack == _bgmTracks[_currentSlot]) {
+      _isPlayingBgm = true;
+      unawaited(_resumeBgmInternal(player, effectiveVol));
+      return;
+    }
+
+    // First load only: decode+play once, with ReleaseMode.loop set so
+    // the player loops natively from here on.
+    _isPlayingBgm = true;
+    final trackPath = _bgmTracks[_currentSlot];
+    debugPrint(
+      '[AudioGateway BGM] Loading Slot ${_currentSlot + 1} ($trackPath) at vol $effectiveVol (native loop)',
+    );
     unawaited(_startBgmInternal(player, trackPath, effectiveVol));
   }
 
@@ -387,6 +407,8 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     String trackPath,
     double effectiveVol,
   ) async {
+    // Idempotent: re-asserting the release mode is not a teardown.
+    await player.setReleaseMode(ReleaseMode.loop);
     await player.setVolume(0.0);
     final ok = await _playAssetBytes(
       player,
@@ -397,28 +419,60 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     );
     if (!ok) {
       _isPlayingBgm = false;
+      _loadedBgmTrack = null;
       debugPrint(
         '[AudioGateway BGM] Aborted fade-in for $trackPath (decode/play failed; no 440Hz fallback)',
       );
       return;
     }
+    _loadedBgmTrack = trackPath;
     if (!_isPlayingBgm || _disposed) {
-      await player.stop();
+      await player.pause();
       return;
     }
-    const steps = 10;
-    final stepDuration = Duration(milliseconds: (1250 / steps).round());
+    _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
+  }
+
+  /// Resume the already-loaded looping source with the brief 120ms
+  /// transition fade (no re-decode, no restart from position zero).
+  Future<void> _resumeBgmInternal(
+    AudioPlayer player,
+    double effectiveVol,
+  ) async {
+    await player.setReleaseMode(ReleaseMode.loop);
+    await player.resume();
+    if (!_isPlayingBgm || _disposed) {
+      await player.pause();
+      return;
+    }
+    _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
+  }
+
+  /// Shared short transition fade for start/resume/stop. Deliberately
+  /// NOT used at the loop point — native ReleaseMode.loop owns that.
+  void _fadeBgmVolume(
+    AudioPlayer player, {
+    required double from,
+    required double to,
+    VoidCallback? onDone,
+  }) {
+    _fadeTimer?.cancel();
+    const steps = 4;
+    final stepDuration = Duration(
+      milliseconds: (_loopCrossfade.inMilliseconds / steps).round(),
+    );
     var step = 0;
     _fadeTimer = Timer.periodic(stepDuration, (timer) {
-      if (!_isPlayingBgm || _disposed) {
+      if (_disposed) {
         timer.cancel();
         return;
       }
       step++;
-      final vol = (step / steps) * effectiveVol;
+      final vol = from + (to - from) * (step / steps);
       player.setVolume(vol.clamp(0.0, 1.0));
       if (step >= steps) {
         timer.cancel();
+        onDone?.call();
       }
     });
   }
@@ -428,33 +482,24 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     _isInActiveRun = false;
     if (!_isPlayingBgm) return;
     _isPlayingBgm = false;
-    _pendingSlotAdvance = true;
-    _fadeTimer?.cancel();
 
-    debugPrint('[AudioGateway BGM] Stopping with 0.5s fade-out');
-    const steps = 5;
-    final startVol = _settings.musicVolume;
-    var step = 0;
-    _fadeTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (_disposed) {
-        timer.cancel();
-        return;
-      }
-      step++;
-      final vol = startVol * (1 - (step / steps));
-      _bgmPlayerPrimary?.setVolume(vol.clamp(0.0, 1.0));
-      if (step >= steps) {
-        timer.cancel();
-        _bgmPlayerPrimary?.stop();
-        if (_pendingSlotAdvance) {
-          _currentSlot = (_currentSlot + 1) % _bgmTracks.length;
-          _pendingSlotAdvance = false;
-          debugPrint(
-            '[AudioGateway BGM] Exited cleanly. Next run will use Slot ${_currentSlot + 1}',
-          );
-        }
-      }
-    });
+    // Transition only: brief fade, then PAUSE (not stop). The loaded
+    // looping source, its position and ReleaseMode.loop all survive
+    // into the next run, which resume()s it seamlessly. The track no
+    // longer rotates per run — continuity beats rotation here.
+    debugPrint('[AudioGateway BGM] Run transition: 120ms fade + pause (loop source preserved)');
+    final player = _bgmPlayerPrimary;
+    if (player == null) return;
+    _fadeBgmVolume(
+      player,
+      // Fade from the player's ACTUAL volume (0 when music is muted in
+      // settings) so a muted bed never blips audible during fade-out.
+      from: player.volume,
+      to: 0.0,
+      onDone: () {
+        if (!_disposed) unawaited(player.pause());
+      },
+    );
   }
 
   @override

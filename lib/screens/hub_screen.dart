@@ -12,6 +12,19 @@ import '../widgets/gift_sheet.dart';
 import '../widgets/identity_sheet.dart';
 import '../widgets/tunnel_painter.dart';
 
+/// One-line flavor callout per selectable operative avatar
+/// (op_01..op_05, matching AssetResolver.selectableAvatars).
+const Map<String, String> operativeFlavorLines = {
+  'op_01': 'Two seconds is all a witness ever gets.',
+  'op_02': 'Chroma first. Questions later.',
+  'op_03': 'Every shape tells the truth eventually.',
+  'op_04': 'Direction is destiny — call it early.',
+  'op_05': 'What the feed missed, I remember.',
+};
+
+String flavorLineForAvatar(String avatarId) =>
+    operativeFlavorLines[avatarId] ?? 'Stay sharp, witness.';
+
 class HubScreen extends StatelessWidget {
   final AppController controller;
   final void Function({required bool isCaseRun}) onStartRun;
@@ -88,6 +101,19 @@ class HubScreen extends StatelessWidget {
                                         fontFeatures: const [
                                           FontFeature.tabularFigures()
                                         ],
+                                      ),
+                                ),
+                                Text(
+                                  flavorLineForAvatar(controller.avatarId),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.copyWith(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 11,
+                                        fontStyle: FontStyle.italic,
                                       ),
                                 ),
                               ],
