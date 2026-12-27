@@ -553,6 +553,72 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     }
   }
 
+  /// Pitch-tiered streak chime (streak 6 / 10 / 15+), played on the
+  /// SEPARATE SFX pool at an ascending playback rate per tier. The
+  /// BGM bed is never paused, stopped, or restarted by this — the
+  /// voice's rate is restored to 1.0 after the short cue.
+  void playStreakChime(int tier) {
+    if (_disposed || !_settings.soundFx || _settings.sfxVolume <= 0.0001) {
+      return;
+    }
+    final clampedTier = tier.clamp(1, 3);
+    const rates = [1.0, 1.12, 1.25, 1.38];
+    final cue = switch (clampedTier) {
+      1 => AudioCue.correct,
+      2 => AudioCue.gift,
+      _ => AudioCue.caseCleared,
+    };
+    final volume = (_settings.sfxVolume * (1.0 + clampedTier * 0.08))
+        .clamp(0.0, 1.0);
+    _lastCueTimes[cue] = DateTime.now();
+    for (var i = 0; i < _sfxPool.length; i++) {
+      final player = _sfxPool[i];
+      if (player.state != PlayerState.playing) {
+        unawaited(_playPitchedCue(i, player, cue, rates[clampedTier], volume));
+        debugPrint(
+          '[AudioGateway Streak] tier=$clampedTier cue=${cue.name} rate=${rates[clampedTier]}',
+        );
+        return;
+      }
+    }
+    debugPrint('[AudioGateway Streak] all SFX voices busy; chime dropped');
+  }
+
+  Future<void> _playPitchedCue(
+    int voiceIndex,
+    AudioPlayer player,
+    AudioCue cue,
+    double rate,
+    double volume,
+  ) async {
+    final sfxPath = await _resolveSfxAsset(cue);
+    if (sfxPath == null) return;
+    try {
+      await player.setPlaybackRate(rate);
+    } catch (e) {
+      debugPrint('[AudioGateway Streak] setPlaybackRate unavailable: $e');
+    }
+    final ok = await _playAssetBytes(
+      player,
+      sfxPath,
+      volume,
+      channel: 'Streak[$voiceIndex:tier]',
+      supportsDuration: false,
+    );
+    if (!ok) {
+      debugPrint('[AudioGateway Streak] voice $voiceIndex failed for $sfxPath');
+    }
+    // Restore unity rate once the short cue has played, so the shared
+    // pool voice is pitch-correct for the next ordinary cue.
+    Timer(const Duration(milliseconds: 450), () async {
+      try {
+        await player.setPlaybackRate(1.0);
+      } catch (_) {
+        // Best-effort reset; a stuck rate only affects this voice.
+      }
+    });
+  }
+
   @override
   void vibrate() {
     if (!_settings.vibration) return;

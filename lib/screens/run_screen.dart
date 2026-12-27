@@ -12,6 +12,7 @@ import '../core/audio_service.dart';
 import '../core/daily_case.dart';
 import '../core/round_factory.dart';
 import '../core/run_engine.dart';
+import '../services/audio_service.dart' as live_audio;
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/gift_sheet.dart';
@@ -72,6 +73,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   final Map<String, int> _missedInk = {}; // colour label -> wrong/timeout count
   int _timeoutCount = 0;
 
+  /// Decoy-rhythm cue for the current round (presentation only):
+  /// set when the target flips direction vs the previous round, or
+  /// the correct value echoes the previous round's (autopilot trap).
+  String? _decoyCue;
+  Stimulus? _prevTarget;
+  String? _prevCorrectValue;
+
   @override
   void initState() {
     super.initState();
@@ -119,6 +127,32 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     });
   }
 
+  /// Presentation-only decoy telegraph (depth >= 10): warns when the
+  /// target direction flips vs last round or the answer echoes the
+  /// previous round's correct value — breaking muscle-memory taps.
+  void _updateDecoyCue(Round round) {
+    String? cue;
+    if (round.depth >= 10) {
+      final target = round.stimuli[round.targetIndex];
+      final prev = _prevTarget;
+      if (prev != null &&
+          target.color == prev.color &&
+          target.shape == prev.shape &&
+          target.direction != prev.direction) {
+        cue = 'DIRECTION FLIP — RE-READ';
+      } else if (_prevCorrectValue != null &&
+          round.correctValue == _prevCorrectValue) {
+        cue = 'ECHO DECOY — RE-READ';
+      }
+    }
+    final target = round.stimuli[round.targetIndex];
+    _prevTarget = target;
+    _prevCorrectValue = round.correctValue;
+    if (_decoyCue != cue) {
+      setState(() => _decoyCue = cue);
+    }
+  }
+
   Future<void> _playRound(Round round) async {
     final token = ++_runToken;
     setState(() {
@@ -127,6 +161,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _tunnelState = TunnelState.memorize;
     });
     _maybeShowShiftBanner(round.depth);
+    _updateDecoyCue(round);
     // Serial memorize: each stimulus for memorizeSeconds, 180 ms gap.
     for (var i = 0; i < round.stimuli.length; i++) {
       if (token != _runToken || !mounted) return;
@@ -176,8 +211,28 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     widget.controller.audioGateway.playSfx(
       outcome == AnswerOutcome.correct ? AudioCue.correct : AudioCue.wrong,
     );
+    // Streak tiers (visual/audio only): 6 -> tier 1, 10 -> tier 2,
+    // 15+ every 5 -> tier 3.
+    final streak = _engine.streak;
+    final streakTier = outcome != AnswerOutcome.correct
+        ? 0
+        : streak == 6
+            ? 1
+            : streak == 10
+                ? 2
+                : (streak >= 15 && streak % 5 == 0)
+                    ? 3
+                    : 0;
     if (outcome == AnswerOutcome.correct) {
-      widget.controller.triggerHapticLight();
+      if (streakTier > 0) {
+        widget.controller.triggerHapticMedium();
+        final gw = widget.controller.audioGateway;
+        if (gw is live_audio.LiveAudioGateway) {
+          gw.playStreakChime(streakTier);
+        }
+      } else {
+        widget.controller.triggerHapticLight();
+      }
     } else {
       widget.controller.triggerHapticHeavy();
     }
@@ -370,6 +425,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _maxDepthSeenThisRun = 1;
     _bannerTimer?.cancel();
     _bannerText = null;
+    _decoyCue = null;
+    _prevTarget = null;
+    _prevCorrectValue = null;
   }
 
   /// ONE actionable debrief callout (docs-style) most-missed
@@ -626,6 +684,16 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           color: heat == 0 ? null : heatColor,
                         ),
+                  ),
+                if (_decoyCue != null)
+                  Text(
+                    _decoyCue!,
+                    style: TextStyle(
+                      color: AppColors.gold,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.4,
+                    ),
                   ),
                 const SizedBox(height: AppSpacing.s16),
                 if (round != null &&
