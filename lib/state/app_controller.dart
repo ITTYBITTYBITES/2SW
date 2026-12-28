@@ -593,6 +593,11 @@ class AppController extends ChangeNotifier {
         comeback;
     if (!earnedGift) return null;
 
+    if (pack != null && pack.wasDuplicate) {
+      _state = _state.copyWith(coins: _state.coins + 50);
+      await _save();
+    }
+
     final packedOp = pack == null
         ? null
         : RosterCatalog.starter.operativeById(pack.outfit.operativeId);
