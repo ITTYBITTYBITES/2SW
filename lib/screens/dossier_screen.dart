@@ -741,8 +741,8 @@ Future<void> showSettingsSheet(
                         },
                 ),
                 const Hairline(),
-                const Padding(
-                  padding: EdgeInsets.only(top: AppSpacing.s8),
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.s8),
                   child: Text(
                     // Keep in sync with pubspec.yaml version.
                     'Second Witness v4.0.0+400 · ITTYBITTYBITES',
