@@ -91,7 +91,6 @@ class _MainShellState extends State<MainShell> {
           HubScreen(
             controller: widget.controller,
             onStartRun: _startRun,
-            onSettingsTap: () => setState(() => _index = 1),
             onOpenRig: () => setState(() => _index = 2),
           ),
           DossierScreen(controller: widget.controller),

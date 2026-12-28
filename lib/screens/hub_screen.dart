@@ -11,6 +11,8 @@ import '../widgets/asset_resolver.dart';
 import '../widgets/gift_sheet.dart';
 import '../widgets/identity_sheet.dart';
 import '../widgets/tunnel_painter.dart';
+import '../widgets/ui_helpers.dart';
+import 'dossier_screen.dart';
 
 /// One-line flavor callout per selectable operative avatar
 /// (op_01..op_05, matching AssetResolver.selectableAvatars).
@@ -24,6 +26,15 @@ const Map<String, String> operativeFlavorLines = {
 
 String flavorLineForAvatar(String avatarId) =>
     operativeFlavorLines[avatarId] ?? 'Stay sharp, witness.';
+
+/// Claims the daily crate and reports the exact coin delta it
+/// landed (punchcard +200 when the stamp completes the card), so
+/// the gift sheet can surface it instead of granting silently (F9).
+Future<(bool, int)> claimDailyCrate(AppController controller) async {
+  final coinsBeforeCrate = controller.state.coins;
+  final earned = await controller.claimCrate();
+  return (earned, earned ? controller.state.coins - coinsBeforeCrate : 0);
+}
 
 class HubScreen extends StatelessWidget {
   final AppController controller;
@@ -121,8 +132,9 @@ class HubScreen extends StatelessWidget {
                           ),
                           IconButton(
                             icon: const Icon(Icons.settings_outlined),
-                            tooltip: 'Settings (in Dossier)',
-                            onPressed: onSettingsTap,
+                            tooltip: 'Settings',
+                            onPressed: onSettingsTap ??
+                                () => showSettingsSheet(context, controller),
                           ),
                         ],
                       ),
@@ -344,16 +356,19 @@ class HubScreen extends StatelessWidget {
                                         .toUtc()
                                         .toIso8601String()
                                         .substring(0, 10);
-                            // F9: capture the exact coin delta so a
-                            // punchcard-completing stamp (+200) landed
-                            // by claimCrate is surfaced on the sheet
-                            // instead of granted silently.
-                            final coinsBeforeCrate = controller.state.coins;
-                            final earned = await controller.claimCrate();
-                            if (!context.mounted) return;
+                            // Directors claim free (no ad, no loading
+                            // indicator); everyone else gets the modal
+                            // loading indicator with Cancel while the
+                            // rewarded ad loads/shows. Null = cancelled.
+                            final claimed = controller.state.directorsAccess
+                                ? await claimDailyCrate(controller)
+                                : await withAdLoadingIndicator<(bool, int)>(
+                                    context,
+                                    () => claimDailyCrate(controller),
+                                  );
+                            if (claimed == null || !context.mounted) return;
+                            final (earned, crateCoinsEarned) = claimed;
                             if (earned) {
-                              final crateCoinsEarned =
-                                  controller.state.coins - coinsBeforeCrate;
                               controller.audioGateway.playSfx(AudioCue.gift);
                               controller.triggerHapticMedium();
                               await showGiftSheet(

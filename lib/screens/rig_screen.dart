@@ -21,6 +21,20 @@ import '../widgets/asset_resolver.dart';
 import '../widgets/stimulus_card.dart';
 import '../widgets/ui_helpers.dart';
 
+/// Attempts a rewarded 24h trial and formats the snackbar message,
+/// including any punchcard coins the trial's stamp landed (F9).
+Future<String> grantTrialMessage(
+  AppController controller,
+  String themeId,
+  String themeName,
+) async {
+  final (success, punchCoins) = await controller.grantTrial(themeId);
+  if (!success) return 'Trial ad unavailable.';
+  return punchCoins > 0
+      ? '24h trial unlocked for $themeName! Punchcard complete — +$punchCoins coins!'
+      : '24h trial unlocked for $themeName!';
+}
+
 class RigScreen extends StatefulWidget {
   final AppController controller;
   const RigScreen({super.key, required this.controller});
@@ -372,14 +386,15 @@ class _RigScreenState extends State<RigScreen> {
                                       MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () async {
-                                  final (success, punchCoins) =
-                                      await widget.controller.grantTrial(theme.id);
-                                  if (!context.mounted) return;
-                                  final message = success
-                                      ? (punchCoins > 0
-                                          ? '24h trial unlocked for ${theme.name}! Punchcard complete — +$punchCoins coins!'
-                                          : '24h trial unlocked for ${theme.name}!')
-                                      : 'Trial ad unavailable.';
+                                  final message =
+                                      await withAdLoadingIndicator<String>(
+                                    context,
+                                    () => grantTrialMessage(
+                                        widget.controller, theme.id, theme.name),
+                                  );
+                                  if (message == null || !context.mounted) {
+                                    return;
+                                  }
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(content: Text(message)),
                                   );
@@ -733,14 +748,12 @@ class _RigScreenState extends State<RigScreen> {
                 const SizedBox(width: AppSpacing.s8),
                 OutlinedButton(
                   onPressed: () async {
-                    final (success, punchCoins) =
-                        await widget.controller.grantTrial(theme.id);
-                    if (!context.mounted) return;
-                    final message = success
-                        ? (punchCoins > 0
-                            ? '24h trial unlocked for ${theme.name}! Punchcard complete — +$punchCoins coins!'
-                            : '24h trial unlocked for ${theme.name}!')
-                        : 'Trial ad unavailable.';
+                    final message = await withAdLoadingIndicator<String>(
+                      context,
+                      () => grantTrialMessage(
+                          widget.controller, theme.id, theme.name),
+                    );
+                    if (message == null || !context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text(message)),
                     );

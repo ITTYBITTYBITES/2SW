@@ -374,7 +374,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       now: now,
     );
     if (!shouldShowInterstitial(gate)) return;
-    final shown = await widget.controller.adGateway.showInterstitial();
+    final shown = await widget.controller.withBgmDuckedForAd(
+        widget.controller.adGateway.showInterstitial);
     if (shown) {
       await widget.controller.recordInterstitialShown(now);
     }
@@ -388,31 +389,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     // already lost shields.
     if (_engine.depth > 1 && _engine.shieldsLost > 0) {
       _exitConfirming = true;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: AppColors.surface,
-          title: const Text('ABANDON RUN?'),
-          content: Text(
-            'You are at depth ${_engine.depth} and have lost '
-            '${_engine.shieldsLost} shield${_engine.shieldsLost == 1 ? '' : 's'}. '
-            'Exiting ends the run now (stats are banked).',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('STAY'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('ABANDON RUN'),
-            ),
-          ],
-        ),
+      final confirmed = await showExitConfirmDialog(
+        context,
+        depth: _engine.depth,
+        shieldsLost: _engine.shieldsLost,
       );
       _exitConfirming = false;
-      if (confirmed != true || !mounted) return;
+      if (!confirmed || !mounted) return;
     }
     _runToken++;
     if (_engine.state != RunState.idle && _engine.state != RunState.over) {
@@ -590,16 +573,22 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     children: [
                       TextButton(
                         onPressed: _onExit,
-                        child: const Text('← EXIT'),
+                        child: const Text('← EXIT', semanticsLabel: 'Exit run'),
                       ),
                       Expanded(
                         child: Column(
                           children: [
                             Text(
                               'DEPTH $depth · ${districtForDepth(depth)}',
+                              semanticsLabel:
+                                  'Depth $depth, ${districtForDepth(depth)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
+                              // HUD numerals stay within bounds at
+                              // large system font scales.
+                              textScaler: TextScaler.clamp(
+                                  minScale: 0.85, maxScale: 1.15),
                               style: Theme.of(context).textTheme.labelLarge,
                             ),
                             Text(
@@ -609,8 +598,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                       (_engine.startingShields -
                                           _engine.shields),
                                       (_) => '♡').join(' '),
+                              semanticsLabel:
+                                  'Shields remaining: ${_engine.shields}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              textScaler: TextScaler.clamp(
+                                  minScale: 0.85, maxScale: 1.15),
                               style: TextStyle(
                                   color: AppColors.crimson, fontSize: 16),
                             ),
@@ -632,9 +625,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                       Flexible(
                         child: Text(
                           '+${_engine.xpEarned} XP',
+                          semanticsLabel: '${_engine.xpEarned} XP earned',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.end,
+                          textScaler:
+                              TextScaler.clamp(minScale: 0.85, maxScale: 1.15),
                           style: TextStyle(
                               color: AppColors.gold,
                               fontWeight: FontWeight.w700),
@@ -791,6 +787,30 @@ class _QuestionPrompt extends StatelessWidget {
   }
 }
 
+/// Screen-reader label for a choice button, e.g.
+/// "Colour RED", "Shape CIRCLE", "Direction pointing LEFT" —
+/// with the feedback state appended once revealed.
+String choiceSemanticsLabel(
+  Choice choice, {
+  bool showCorrect = false,
+  bool showWrong = false,
+}) {
+  final base = switch (choice.attribute) {
+    Attribute.color => 'Colour ${choice.value}',
+    Attribute.shape => 'Shape ${choice.value}',
+    Attribute.direction => 'Direction pointing '
+        '${StimulusDirection.values
+            .firstWhere((d) => d.arrow == choice.value,
+                orElse: () => StimulusDirection.up)
+            .label}',
+  };
+  return [
+    base,
+    if (showCorrect) 'correct answer',
+    if (showWrong) 'wrong answer',
+  ].join(', ');
+}
+
 class _ChoiceGrid extends StatelessWidget {
   final Round round;
   final int? selected;
@@ -827,7 +847,14 @@ class _ChoiceGrid extends StatelessWidget {
         final isSelected = selected == index;
         final showCorrect = !enabled && index == round.correctIndex;
         final showWrong = !enabled && isSelected && !showCorrect;
-        return InkWell(
+        return Semantics(
+          container: true,
+          button: true,
+          enabled: enabled || bufferTaps,
+          selected: isSelected,
+          label: choiceSemanticsLabel(choice,
+              showCorrect: showCorrect, showWrong: showWrong),
+          child: InkWell(
           onTap: (enabled || bufferTaps) ? () => onPick(index) : null,
           child: Container(
             alignment: Alignment.center,
@@ -863,6 +890,7 @@ class _ChoiceGrid extends StatelessWidget {
                       fontWeight: FontWeight.w800,
                     ),
                   ),
+          ),
           ),
         );
       },

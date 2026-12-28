@@ -230,8 +230,8 @@ so they resolve under the Web `base-href`. Skip entries with
   success or explicit preload), disposes any replaced ad, and makes
   `interstitialPreloaded` require a live ad object. `showInterstitial`
   fails open on throw, and rewarded loads finishing after the caller
-  timeout are disposed instead of shown late (timeout raised to
-  120s to cover full playback). `removeAds`/`directorsAccess`/web
+  timeout are disposed instead of shown late (45s load timeout,
+  playback-safe once showing). `removeAds`/`directorsAccess`/web
   guards verified: web uses NoOp gateways, the core gate checks
   `isAdFree` + season pass, banners stay hub-only. Core gate rules
   unchanged.
@@ -243,3 +243,47 @@ so they resolve under the Web `base-href`. Skip entries with
   run there. Run `flutter pub get`, `flutter analyze lib`, and
   `dart run test/run_tests.dart` (expect 0 analyzer errors and
   88 passed) on a machine with the SDK before release.
+
+## 11. PR #5 launch polish (CI, a11y, settings, tests)
+
+- **Android-only repo:** no `ios/` and no buildable `web/` platform
+  directory exists (do not run `flutter create .`). `kIsWeb` code
+  paths (localStorage storage, NoOp gateways) remain for the
+  service layer only.
+- **CI:** `.github/workflows/ci.yml` runs on pull requests and
+  pushes to `main`: `flutter pub get`, `flutter analyze lib`,
+  `dart analyze test`, `dart run test/run_tests.dart`, and
+  `flutter test`.
+- **Asset bundling:** `pubspec.yaml` ships `assets/audio/bgm/` plus
+  the six explicit `assets/audio/sfx/*.ogg` cues only — no recursive
+  `assets/audio/` entry, so the unbundled reference `.wav` files and
+  `CC0_SOURCES.md` stay out of the APK.
+- **Rewarded-ad loading UI:** crate/trial call sites run behind a
+  modal loading indicator with Cancel (`withAdLoadingIndicator` in
+  `ui_helpers.dart`); cancelling dismisses the indicator (the ad
+  operation itself cannot be aborted mid-load). The rewarded timeout
+  is 45s for loading; once the ad is showing, the caller waits for
+  playback completion instead of failing mid-reward.
+- **Audio focus & banner layout:** BGM ducks (pauses) while an
+  interstitial/rewarded ad shows and resumes after
+  (`duckBgmForAd`/`restoreBgmAfterAd`, via
+  `AppController.withBgmDuckedForAd`). `BannerPlaceholder` reserves a
+  fixed 60dp slot whenever a banner is eligible, so the Hub bottom
+  nav never jumps on ad load/fail.
+- **Settings sheet:** the Hub gear icon opens `showSettingsSheet`
+  (Dossier screen file), reusing `_SettingsPanel` (SFX/music/haptics
+  and volumes) plus Restore Purchases and a version/credits line.
+  Reset Progress is deferred — it must not alter the `lib/core/`
+  schema. The Dossier settings section remains as before.
+- **Accessibility:** `StimulusCard` and choice buttons carry
+  semantics labels (colour/shape/direction, correct/wrong state),
+  HUD texts label depth/shields/XP, and HUD numerals clamp text
+  scaling (`TextScaler.clamp` 0.85–1.15) to prevent overflow.
+- **Widget tests:** `test/widgets/` covers stimulus/choice semantics,
+  the debrief -> punchcard snackbar -> gift sheet flow, the settings
+  sheet (toggle + restore), the exit-confirm dialog, the Hub crate
+  coin delta, and the Rig trial message. `test/run_tests.dart` is
+  untouched.
+- **Deferred post-v1:** `TelemetryService` wiring,
+  `firebase_analytics`, and `flutter_localizations` are deliberately
+  not added in PR #5.

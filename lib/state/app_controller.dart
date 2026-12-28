@@ -708,7 +708,8 @@ class AppController extends ChangeNotifier {
         await _save();
         return true;
       }
-      final earned = await adGateway.showRewarded(RewardedSurface.crate);
+      final earned = await withBgmDuckedForAd(
+          () => adGateway.showRewarded(RewardedSurface.crate));
       if (!earned) return false;
       _state = _state.copyWith(xp: _state.xp + 250, lastCrateClaim: today);
       _state = _stampPunchcard(_state, todayKey: today);
@@ -716,6 +717,20 @@ class AppController extends ChangeNotifier {
       return true;
     } finally {
       _crateClaiming = false;
+    }
+  }
+
+  /// Run an ad show with the BGM bed ducked (paused) for its
+  /// duration, resumed afterwards. No-op for non-live gateways
+  /// (web/NoOp). Always restores, even if the show throws.
+  Future<T> withBgmDuckedForAd<T>(Future<T> Function() action) async {
+    final gateway = audioGateway;
+    final live = gateway is live_audio.LiveAudioGateway ? gateway : null;
+    if (live != null) await live.duckBgmForAd();
+    try {
+      return await action();
+    } finally {
+      if (live != null) await live.restoreBgmAfterAd();
     }
   }
 
@@ -837,7 +852,8 @@ class AppController extends ChangeNotifier {
       // gateway labelled themeTrial (the AdMob adapter ignores the
       // surface value; only the reward outcome matters).
       debugPrint('[Trial] themeTrial rewarded surface for $themeId');
-      final earned = await adGateway.showRewarded(RewardedSurface.doubleXp);
+      final earned = await withBgmDuckedForAd(
+          () => adGateway.showRewarded(RewardedSurface.doubleXp));
       if (!earned) return (false, 0);
       final now = DateTime.now().toUtc();
       final expiry = now.add(const Duration(hours: 24)).toIso8601String();

@@ -1,6 +1,10 @@
 // Phase 3 shared UI primitives. Editorial rules from docs/05:
 // hairline dividers, negative space, no bordered box around every
-// label/metric. Collapses cleanly when ads are not loaded or gated.
+// label/metric. The banner placeholder reserves a fixed-height slot
+// whenever a banner is eligible, so the Hub layout never jumps when
+// an ad loads or fails; it collapses only when ads are gated off.
+
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +21,10 @@ class BannerPlaceholder extends StatefulWidget {
   @override
   State<BannerPlaceholder> createState() => _BannerPlaceholderState();
 }
+
+/// Fixed height reserved for the banner slot (standard banner is
+/// 50dp tall; 60dp leaves breathing room and never changes size).
+const double bannerSlotHeight = 60;
 
 class _BannerPlaceholderState extends State<BannerPlaceholder> {
   BannerAd? _bannerAd;
@@ -56,17 +64,97 @@ class _BannerPlaceholderState extends State<BannerPlaceholder> {
 
   @override
   Widget build(BuildContext context) {
-    if (!shouldShowBanner(isAdFree: widget.isAdFree, isIdleHubScreen: true) ||
-        !_isLoaded ||
-        _bannerAd == null) {
+    // Gated off (ad-free or web): no slot at all. When a
+    // banner is eligible the slot is ALWAYS reserved at a fixed
+    // height — before load, after load, and after a failed load —
+    // so surrounding layout (Hub bottom nav) never jumps.
+    if (kIsWeb ||
+        !shouldShowBanner(isAdFree: widget.isAdFree, isIdleHubScreen: true)) {
       return const SizedBox.shrink();
     }
-    return Container(
-      height: _bannerAd!.size.height.toDouble(),
-      width: _bannerAd!.size.width.toDouble(),
-      alignment: Alignment.center,
-      child: AdWidget(ad: _bannerAd!),
+    return SizedBox(
+      height: bannerSlotHeight,
+      child: (_isLoaded && _bannerAd != null)
+          ? Center(
+              child: SizedBox(
+                height: _bannerAd!.size.height.toDouble(),
+                width: _bannerAd!.size.width.toDouble(),
+                child: AdWidget(ad: _bannerAd!),
+              ),
+            )
+          : const SizedBox(height: bannerSlotHeight),
     );
+  }
+}
+
+/// Runs [operation] (an ad load/show) behind a minimal modal
+/// loading indicator with a Cancel button, so a slow rewarded load
+/// never looks like a silent hang.
+///
+/// Returns the operation result, or null if the user cancelled the
+/// indicator or the operation threw. Cancelling dismisses the
+/// indicator immediately; the underlying operation is not aborted
+/// (the ad gateway has no cancel), so an ad that still loads may
+/// show and grant — callers treat null as "user backed out" and
+/// skip their success UI. Errors are logged and reported as null
+/// (callers show their existing "ad unavailable" fallback).
+Future<T?> withAdLoadingIndicator<T>(
+  BuildContext context,
+  Future<T> Function() operation,
+) async {
+  final overlay = Overlay.of(context, rootOverlay: true);
+  final cancelCompleter = Completer<void>();
+  var cancelled = false;
+  final entry = OverlayEntry(
+    builder: (overlayContext) => Material(
+      color: Colors.black54,
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.all(AppSpacing.s24),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: AppColors.gold),
+              const SizedBox(height: AppSpacing.s16),
+              const Text('Loading ad…'),
+              const SizedBox(height: AppSpacing.s16),
+              TextButton(
+                onPressed: () {
+                  if (cancelled) return;
+                  cancelled = true;
+                  if (!cancelCompleter.isCompleted) {
+                    cancelCompleter.complete();
+                  }
+                },
+                child: const Text('CANCEL'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  overlay.insert(entry);
+  try {
+    final Future<T?> safeOperation = () async {
+      try {
+        return await operation();
+      } catch (e, st) {
+        debugPrint('[AdLoading] operation failed: $e\n$st');
+        return null;
+      }
+    }();
+    final result = await Future.any<T?>([
+      safeOperation,
+      cancelCompleter.future.then<T?>((_) => null),
+    ]);
+    return cancelled ? null : result;
+  } finally {
+    entry.remove();
   }
 }
 

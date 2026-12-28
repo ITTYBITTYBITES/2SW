@@ -8,8 +8,10 @@
 // interstitialPreloaded getter requires both the flag AND a live ad
 // object, so the post-run gate reads an accurate value. Rewarded
 // loads that finish after the caller timed out are disposed instead
-// of being shown unexpectedly, and the rewarded timeout (120s)
-// covers a full ad playback instead of cutting it off mid-show.
+// of being shown unexpectedly; the rewarded timeout is 45s for
+// the load phase, but once the ad is showing the caller waits for
+// playback to actually finish (reward or dismiss) instead of being
+// cut off mid-show.
 // Core gate rules (lib/core/ad_service.dart) are unchanged.
 
 import 'dart:async';
@@ -146,6 +148,7 @@ class AdMobGateway implements AdGateway {
     // finishes afterwards is disposed rather than shown at a
     // surprise moment long after the UI reported "unavailable".
     var expired = false;
+    var adShown = false;
     unawaited(
       RewardedAd.load(
         adUnitId: AppConfig.rewardedAdUnitId,
@@ -166,6 +169,7 @@ class AdMobGateway implements AdGateway {
                 if (!completer.isCompleted) completer.complete(false);
               },
             );
+            adShown = true;
             ad.show(
               onUserEarnedReward: (ad, reward) {
                 if (!completer.isCompleted) completer.complete(true);
@@ -179,8 +183,13 @@ class AdMobGateway implements AdGateway {
       ),
     );
     return completer.future.timeout(
-      const Duration(seconds: 120),
-      onTimeout: () {
+      const Duration(seconds: 45),
+      onTimeout: () async {
+        // Load phase exceeded 45s: report unavailable and dispose
+        // any late load. Once showing, playback completion is safe:
+        // wait for the reward/dismiss callbacks instead of failing
+        // a reward the user is in the middle of earning.
+        if (adShown) return completer.future;
         expired = true;
         return false;
       },
