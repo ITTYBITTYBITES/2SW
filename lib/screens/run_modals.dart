@@ -89,6 +89,9 @@ Future<DebriefAction> showDebrief(
     runMultiplier: runMultiplier,
     isWeb: kIsWeb,
   );
+  // F8: final alias so the null check below promotes cleanly
+  // (removes the unnecessary non-null assertion diagnostic).
+  final calloutText = callout;
   final action = await showDialog<DebriefAction>(
     context: context,
     barrierDismissible: false,
@@ -110,10 +113,10 @@ Future<DebriefAction> showDebrief(
           if (isCaseRun)
             _DebriefRow(
                 'CASE', result.caseCleared ? '✓ CLEARED' : '✗ NOT CLEARED'),
-          if (callout != null) ...[
+          if (calloutText != null) ...[
             const SizedBox(height: AppSpacing.s8),
             Text(
-              callout!,
+              calloutText,
               style: TextStyle(
                 color: AppColors.gold,
                 fontSize: 13,

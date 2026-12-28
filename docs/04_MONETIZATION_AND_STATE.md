@@ -93,8 +93,14 @@ ever appears on the Active Run screen.
 
 ## 6. State schema — one file, Android and Web parity
 
-Android: `game_state.json` in app documents. Web: `localStorage` key
-`second_witness_state_v1`. Same schema, same logic, behind one storage
+Android: `game_state.json` in app documents. Web (PR #3/PR #4):
+`window.localStorage` via `package:web`, using the **same storage keys**
+as the Android files (`game_state.json`, `last_activity_day.txt`,
+`daily_pack_day.txt`, `trial_days.txt`, ...). The localStorage-backed
+`StorageService` (`lib/services/web_storage_web.dart`, conditional
+import) probes storage at startup and mirrors/falls back to
+`MemoryStorageService` if localStorage throws (private browsing/quota),
+so web launch never bricks. Same schema, same logic, behind one storage
 abstraction. Everything below is stored; everything else is derived.
 
 ```json

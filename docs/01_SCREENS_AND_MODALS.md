@@ -145,6 +145,16 @@ Rules:
   ends the run immediately. An exited run still banks stats.
 - Case chip (if tagged): small `CASE #2025122 — REACH DEPTH 12` under the
   HUD, tracked silently.
+- Streak feedback (PR #3): at streak 6 / 10 / every 5th streak from 15 a
+  distinct pitch-tiered chime plays on the separate SFX pool
+  (`playStreakChime`, BGM untouched) with a medium haptic, respecting the
+  soundFX/vibration settings.
+- Decoy-rhythm cue (PR #3, presentation only): from depth >= 10 the HUD
+  may show `DIRECTION FLIP — RE-READ` (only when both consecutive rounds
+  asked DIRECTION and the target flipped direction) or
+  `ECHO DECOY — RE-READ` (correct value repeats the previous round's).
+- Hub -> Run entry uses a 260ms fade + slight rise over the shared dark
+  canvas; results/debrief keep the Material dialog transition.
 
 ## 4. Breach Repair modal (1-time per run)
 

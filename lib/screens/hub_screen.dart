@@ -344,20 +344,30 @@ class HubScreen extends StatelessWidget {
                                         .toUtc()
                                         .toIso8601String()
                                         .substring(0, 10);
+                            // F9: capture the exact coin delta so a
+                            // punchcard-completing stamp (+200) landed
+                            // by claimCrate is surfaced on the sheet
+                            // instead of granted silently.
+                            final coinsBeforeCrate = controller.state.coins;
                             final earned = await controller.claimCrate();
                             if (!context.mounted) return;
                             if (earned) {
+                              final crateCoinsEarned =
+                                  controller.state.coins - coinsBeforeCrate;
                               controller.audioGateway.playSfx(AudioCue.gift);
                               controller.triggerHapticMedium();
                               await showGiftSheet(
                                 context,
-                                const GiftSheetData(
+                                GiftSheetData(
                                   title: 'REWARD CRATE CLAIMED',
-                                  subtitle: 'Daily supply briefcase opened.',
+                                  subtitle: crateCoinsEarned > 0
+                                      ? 'Punchcard complete: starter outfit + $crateCoinsEarned coins.'
+                                      : 'Daily supply briefcase opened.',
                                   headerLabel: 'REWARD BRIEFCASE',
                                   artworkKey: 'crate_reward',
                                   categoryLabel: 'DAILY CRATE',
                                   xpReward: 250,
+                                  coinsEarned: crateCoinsEarned,
                                 ),
                                 onEquip: controller.equipOutfit,
                                 onOpenRig: onOpenRig,
