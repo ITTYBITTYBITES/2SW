@@ -544,8 +544,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                 child: ConstrainedBox(
                   constraints:
                       BoxConstraints(minHeight: constraints.maxHeight),
-                  child: IntrinsicHeight(
-            child: Column(
+                  child: Column(
               children: [
                 // HUD: EXIT · DEPTH · DISTRICT · SHIELDS · XP
                 // Streak heat: border glow escalates at streak 6/10/15+.
@@ -587,8 +586,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                               textAlign: TextAlign.center,
                               // HUD numerals stay within bounds at
                               // large system font scales.
-                              textScaler: TextScaler.clamp(
-                                  minScale: 0.85, maxScale: 1.15),
+                              textScaler: MediaQuery.textScalerOf(context)
+                                  .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
                               style: Theme.of(context).textTheme.labelLarge,
                             ),
                             Text(
@@ -602,8 +601,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                   'Shields remaining: ${_engine.shields}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              textScaler: TextScaler.clamp(
-                                  minScale: 0.85, maxScale: 1.15),
+                              textScaler: MediaQuery.textScalerOf(context)
+                                  .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
                               style: TextStyle(
                                   color: AppColors.crimson, fontSize: 16),
                             ),
@@ -629,8 +628,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.end,
-                          textScaler:
-                              TextScaler.clamp(minScale: 0.85, maxScale: 1.15),
+                          textScaler: MediaQuery.textScalerOf(context)
+                              .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
                           style: TextStyle(
                               color: AppColors.gold,
                               fontWeight: FontWeight.w700),
@@ -652,7 +651,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
-                const Spacer(),
+                const SizedBox(height: AppSpacing.s24),
                 if (round != null && _engine.state == RunState.showing)
                   StimulusCard(stimulus: round.stimuli[_stimulusIndex]),
                 if (round != null && _engine.state == RunState.question)
@@ -671,7 +670,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     child: StimulusCard(
                         stimulus: round.stimuli[_stimulusIndex]),
                   ),
-                const Spacer(),
+                const SizedBox(height: AppSpacing.s24),
                 // Timer caption (visual only; the engine owns timing).
                 if (round != null)
                   Text(
@@ -717,11 +716,10 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                 const SizedBox(height: AppSpacing.s24),
               ],
             ),
-                  ),
-                ),
-              ),
-              ),
-            ),
+          ),
+        ),
+      ),
+    ),
           ),
           if (_bannerText != null)
             Positioned(
