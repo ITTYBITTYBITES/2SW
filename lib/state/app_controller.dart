@@ -45,7 +45,7 @@ class AppController extends ChangeNotifier {
   /// be swapped for its NoOp counterpart instead of blocking launch.
   AdGateway adGateway = kIsWeb ? NoOpAdGateway() : live_ads.AdMobGateway();
   BillingGateway billingGateway =
-  kIsWeb ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
+      (kIsWeb || !kReleaseMode) ? NoOpBillingGateway() : live_billing.PlayBillingGateway();
   LeaderboardGateway leaderboardGateway =
   kIsWeb ? NoOpLeaderboardGateway() : live_lb.PlayGamesLeaderboardGateway();
   final AudioGateway audioGateway =
