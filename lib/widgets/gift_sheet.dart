@@ -31,6 +31,7 @@ class GiftSheetData {
   // 0 only when the grant moved no coins.
   final String? setName; // operative set display name
   final double? setCompletionAfter; // 0.0..1.0 after applying pack
+  final String? nextUnlockHint;
 
   const GiftSheetData({
     required this.title,
@@ -47,6 +48,7 @@ class GiftSheetData {
     this.coinsEarned = 0,
     this.setName,
     this.setCompletionAfter,
+    this.nextUnlockHint,
   });
 
   bool get hasPack => pack != null;
@@ -202,6 +204,33 @@ class _GiftSheet extends StatelessWidget {
                   value: '+${gift.effectiveCoins} STAR BEANS',
                   accent: AppColors.gold,
                 ),
+              if (gift.nextUnlockHint != null) ...[
+                const SizedBox(height: AppSpacing.s12),
+                Container(
+                  padding: const EdgeInsets.all(AppSpacing.s8),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvas,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.gold, width: 1),
+                  ),
+                  child: Row(
+                    children: [
+                      const StarBeanIcon(size: 14),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          gift.nextUnlockHint!,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.gold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (gift.effectiveDust > 0)
                 _GiftRow(
                   label: 'DUPLICATE → DUST',

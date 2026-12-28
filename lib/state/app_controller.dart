@@ -19,6 +19,7 @@ import '../core/pack_engine.dart';
 import '../core/roster_catalog.dart';
 import '../core/run_engine.dart';
 import '../core/storage_service.dart';
+import '../data/gear_catalog.dart';
 import '../widgets/gift_sheet.dart';
 
 import '../services/ad_service.dart' as live_ads;
@@ -31,6 +32,9 @@ class AppController extends ChangeNotifier {
   GameState _state = const GameState();
   bool _loaded = false;
   String? _startupNotice;
+
+  @visibleForTesting
+  set testState(GameState state) => _state = state;
 
   /// Non-fatal startup problem (gateway init / save load) worth
   /// surfacing once; the app always starts regardless.
@@ -199,6 +203,23 @@ class AppController extends ChangeNotifier {
           claimedMilestoneIds: claimed,
         );
         await _storage!.write(gameStateKey, _state.encode());
+      }
+      final logsRaw = await _storage?.read(_unlockedLogsKey);
+      if (logsRaw != null && logsRaw.trim().isNotEmpty) {
+        _unlockedLogIds.addAll(logsRaw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+      final gearRaw = await _storage?.read(_unlockedGearKey);
+      if (gearRaw != null && gearRaw.trim().isNotEmpty) {
+        _unlockedGearIds.addAll(gearRaw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+      final equippedRaw = await _storage?.read(_equippedGearKey);
+      if (equippedRaw != null && equippedRaw.trim().isNotEmpty) {
+        for (final part in equippedRaw.split(',')) {
+          final kv = part.split('=');
+          if (kv.length == 2 && kv[0].isNotEmpty && kv[1].isNotEmpty) {
+            _equippedGear[kv[0].trim()] = kv[1].trim();
+          }
+        }
       }
     } catch (e, st) {
       // Corrupt/unreadable save must not brick launch: start fresh for
@@ -623,6 +644,9 @@ class AppController extends ChangeNotifier {
       coinsEarned: _state.coins - coinsBeforeRun,
       setName: packedOp?.name,
       setCompletionAfter: setCompletionAfter,
+      nextUnlockHint: nextGearUnlock != null
+          ? 'Next gear unlock: ${nextGearUnlock!.name} (${nextGearUnlock!.starBeanPrice} Star Beans)'
+          : null,
     );
   }
 
@@ -873,5 +897,70 @@ class AppController extends ChangeNotifier {
     } finally {
       _trialInFlight = false;
     }
+  }
+
+  // Phase 2: Operative lore logs & 3-slot gear loadout state
+  final Set<String> _unlockedLogIds = {};
+  Set<String> get unlockedLogIds => Set.unmodifiable(_unlockedLogIds);
+
+  final Set<String> _unlockedGearIds = {
+    'gear_optic_tac_glasses',
+    'gear_rig_comms_harness',
+    'gear_tag_field_jacket',
+  };
+  Set<String> get unlockedGearIds => Set.unmodifiable(_unlockedGearIds);
+
+  final Map<String, String> _equippedGear = {
+    'optics': 'gear_optic_tac_glasses',
+    'rig': 'gear_rig_comms_harness',
+    'fieldTag': 'gear_tag_field_jacket',
+  };
+  Map<String, String> get equippedGear => Map.unmodifiable(_equippedGear);
+
+  static const String _unlockedLogsKey = 'unlocked_logs.txt';
+  static const String _unlockedGearKey = 'unlocked_gear.txt';
+  static const String _equippedGearKey = 'equipped_gear.txt';
+
+  GearItem? get nextGearUnlock {
+    try {
+      return GearCatalog.seeded.items.firstWhere((i) => !_unlockedGearIds.contains(i.id));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool isLogUnlocked(String logId) => _unlockedLogIds.contains(logId);
+  bool isGearUnlocked(String gearId) => _unlockedGearIds.contains(gearId);
+  String? equippedGearIdForSlot(String slot) => _equippedGear[slot];
+
+  Future<(bool, String)> declassifyLog(String logId, int costBeans) async {
+    if (_unlockedLogIds.contains(logId)) return (true, 'Already declassified.');
+    if (_state.coins < costBeans) {
+      return (false, 'Insufficient Star Beans (need $costBeans, have ${_state.coins}).');
+    }
+    _state = _state.copyWith(coins: _state.coins - costBeans);
+    _unlockedLogIds.add(logId);
+    await _storage?.write(_unlockedLogsKey, _unlockedLogIds.join(','));
+    await _save();
+    notifyListeners();
+    return (true, 'Log declassified successfully!');
+  }
+
+  Future<(bool, String)> unlockAndEquipGear(GearItem item) async {
+    final isUnlocked = _unlockedGearIds.contains(item.id);
+    if (!isUnlocked) {
+      if (_state.coins < item.starBeanPrice) {
+        return (false, 'Insufficient Star Beans (need ${item.starBeanPrice}, have ${_state.coins}).');
+      }
+      _state = _state.copyWith(coins: _state.coins - item.starBeanPrice);
+      _unlockedGearIds.add(item.id);
+      await _storage?.write(_unlockedGearKey, _unlockedGearIds.join(','));
+    }
+    _equippedGear[item.slot] = item.id;
+    final equippedStr = _equippedGear.entries.map((e) => '${e.key}=${e.value}').join(',');
+    await _storage?.write(_equippedGearKey, equippedStr);
+    await _save();
+    notifyListeners();
+    return (true, isUnlocked ? 'Equipped ${item.name}!' : 'Unlocked and equipped ${item.name} for ${item.starBeanPrice} Star Beans!');
   }
 }

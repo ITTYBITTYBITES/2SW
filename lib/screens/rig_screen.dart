@@ -14,10 +14,12 @@ import '../core/game_state.dart';
 import '../core/pack_engine.dart';
 import '../core/roster_catalog.dart';
 import '../core/round_factory.dart';
+import '../data/gear_catalog.dart';
 import '../services/audio_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/asset_resolver.dart';
+import '../widgets/star_bean_icon.dart';
 import '../widgets/stimulus_card.dart';
 import '../widgets/ui_helpers.dart';
 
@@ -150,6 +152,80 @@ class _RigScreenState extends State<RigScreen> {
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                   ),
+                  const SizedBox(height: AppSpacing.s16),
+                  const SectionHeader('3-SLOT GEAR LOADOUT & SHOP'),
+                  for (final slot in ['optics', 'rig', 'fieldTag']) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: AppSpacing.s8, bottom: AppSpacing.s4),
+                      child: Text('SLOT: ${slot.toUpperCase()}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                    ),
+                    SizedBox(
+                      height: 84,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: GearCatalog.seeded.itemsForSlot(slot).map((item) {
+                          final unlocked = widget.controller.isGearUnlocked(item.id);
+                          final equipped = widget.controller.equippedGearIdForSlot(slot) == item.id;
+                          return Container(
+                            width: 180,
+                            margin: const EdgeInsets.only(right: AppSpacing.s8),
+                            padding: const EdgeInsets.all(AppSpacing.s8),
+                            decoration: BoxDecoration(
+                              color: AppColors.surface,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: equipped ? AppColors.volt : (unlocked ? AppColors.cyan : AppColors.hairline),
+                                width: equipped ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                    ),
+                                    if (equipped)
+                                      Text('EQUIPPED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.volt)),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(item.perkLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: AppColors.textSecondary)),
+                                const SizedBox(height: 4),
+                                SizedBox(
+                                  height: 24,
+                                  child: OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                      side: BorderSide(color: equipped ? AppColors.volt : AppColors.cyan),
+                                    ),
+                                    onPressed: () async {
+                                      final (success, msg) = await widget.controller.unlockAndEquipGear(item);
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                    },
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(equipped ? 'ACTIVE' : (unlocked ? 'EQUIP' : '${item.starBeanPrice}'), style: const TextStyle(fontSize: 10)),
+                                        if (!unlocked && !equipped) ...[
+                                          const SizedBox(width: 2),
+                                          const StarBeanIcon(size: 10),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: AppSpacing.s16),
                   if (kDebugMode)
                     Padding(

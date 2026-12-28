@@ -8,10 +8,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/game_state.dart';
+import '../data/gear_catalog.dart';
+import '../data/operatives.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/asset_resolver.dart';
 import '../widgets/identity_sheet.dart';
+import '../widgets/star_bean_icon.dart';
 import '../widgets/ui_helpers.dart';
 
 class DossierScreen extends StatefulWidget {
@@ -226,6 +229,121 @@ class _DossierScreenState extends State<DossierScreen> {
                         _Stat('ACCURACY', '${(state.accuracy * 100).round()}%'),
                       ],
                     ),
+                  ),
+                  const SectionHeader('OPERATIVE DOSSIER & LORE'),
+                  Builder(
+                    builder: (context) {
+                      final op = OperativesCatalog.profileFor(widget.controller.avatarId) ?? OperativesCatalog.seeded.operatives.first;
+                      final equippedOptics = GearCatalog.seeded.items.firstWhere(
+                        (i) => i.id == widget.controller.equippedGear['optics'],
+                        orElse: () => GearCatalog.seeded.items.first,
+                      );
+                      final equippedRig = GearCatalog.seeded.items.firstWhere(
+                        (i) => i.id == widget.controller.equippedGear['rig'],
+                        orElse: () => GearCatalog.seeded.items[2],
+                      );
+                      final equippedFieldTag = GearCatalog.seeded.items.firstWhere(
+                        (i) => i.id == widget.controller.equippedGear['fieldTag'],
+                        orElse: () => GearCatalog.seeded.items[4],
+                      );
+
+                      return Container(
+                        padding: const EdgeInsets.all(AppSpacing.s16),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.hairline, width: 1),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text('${op.name} // ${op.callsign}',
+                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: AppColors.cyan),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(op.rarity, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.cyan)),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.s8),
+                            Text(op.bio, style: Theme.of(context).textTheme.bodyMedium),
+                            const SizedBox(height: AppSpacing.s8),
+                            Row(
+                              children: [
+                                Icon(Icons.bolt, size: 14, color: AppColors.volt),
+                                const SizedBox(width: 4),
+                                Text('PERK: ${op.perkTag}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.volt)),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.s12),
+                            const Text('ACTIVE 3-SLOT LOADOUT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                            const SizedBox(height: AppSpacing.s4),
+                            Text('• Optics: ${equippedOptics.name} (${equippedOptics.perkLabel})', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                            Text('• Rig: ${equippedRig.name} (${equippedRig.perkLabel})', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                            Text('• Field Tag: ${equippedFieldTag.name} (${equippedFieldTag.perkLabel})', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                            const SizedBox(height: AppSpacing.s16),
+                            const Text('CLASSIFIED LOGS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                            const SizedBox(height: AppSpacing.s8),
+                            for (final log in op.logEntries) ...[
+                              Builder(
+                                builder: (context) {
+                                  final unlocked = widget.controller.isLogUnlocked(log.id);
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: AppSpacing.s8),
+                                    padding: const EdgeInsets.all(AppSpacing.s12),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.canvas,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: unlocked ? AppColors.volt : AppColors.hairline),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(log.title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                              const SizedBox(height: 2),
+                                              Text(unlocked ? log.text : '████████████████████ (Depth ${log.milestoneDepth} required)',
+                                                  style: TextStyle(fontSize: 11, color: unlocked ? AppColors.textPrimary : AppColors.textSecondary)),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: AppSpacing.s8),
+                                        unlocked
+                                          ? Text('DECLASSIFIED', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppColors.volt))
+                                          : OutlinedButton(
+                                              onPressed: () async {
+                                                final (success, msg) = await widget.controller.declassifyLog(log.id, log.unlockCostBeans);
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                              },
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text('DECLASSIFY (${log.unlockCostBeans})'),
+                                                  const SizedBox(width: 4),
+                                                  const StarBeanIcon(size: 12),
+                                                ],
+                                              ),
+                                            ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
                   ),
                   const SectionHeader('IDENTITY'),
                   InkWell(
