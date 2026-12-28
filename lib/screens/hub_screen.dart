@@ -29,7 +29,7 @@ const Map<String, String> operativeFlavorLines = {
 String flavorLineForAvatar(String avatarId) =>
     operativeFlavorLines[avatarId] ?? 'Stay sharp, witness.';
 
-/// Claims the daily crate and reports the exact coin delta it
+/// Claims the daily crate and reports the exact Star Bean delta it
 /// landed (punchcard +200 when the stamp completes the card), so
 /// the gift sheet can surface it instead of granting silently (F9).
 Future<(bool, int)> claimDailyCrate(AppController controller) async {

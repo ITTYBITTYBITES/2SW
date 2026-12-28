@@ -420,7 +420,7 @@ class AppController extends ChangeNotifier {
   /// Bank a finished run. Returns a gift sheet payload when the run
   /// earned a case reward / rank-up / pack drop, else null.
   /// Case-clear and new-best-depth-tier packs open here, once.
-  /// Also grants (docs/02 §6, docs/03 §3-5): per-run Coins, milestone XP
+  /// Also grants (docs/02 §6, docs/03 §3-5): per-run Star Beans, milestone XP
   /// (rank-up / depth tier / streak / prestige), comeback + return-streak
   /// cadence rewards, and one ad-punchcard stamp for the day.
   Future<GiftSheetData?> finishRun(RunResult result,
@@ -551,8 +551,8 @@ class AppController extends ChangeNotifier {
     // 7-day streak / comeback can coincide in one run — earlier code
     // used `pack ??= openOne(...)`, which silently dropped every pack
     // after the first). `pack` keeps the highest-priority one for the
-    // sheet; coin display below uses the exact balance delta, so
-    // multi-pack coin totals are reported correctly either way.
+    // sheet; Star Bean display below uses the exact balance delta, so
+    // multi-pack bean totals are reported correctly either way.
     // F1: openOne RETURNS the PackResult and `pack` is assigned here
     // in finishRun() scope (not captured/assigned inside the local
     // function), so Dart preserves type promotion on `pack` below.
@@ -676,7 +676,7 @@ class AppController extends ChangeNotifier {
 
   /// Ad-punchcard (docs/03 §5): one stamp per UTC day (by run or by
   /// rewarded ad), 5 stamps in a season grants the starter outfit
-  /// (guaranteed) + 200 Coins. Returns the updated state; callers save.
+  /// (guaranteed) + 200 Star Beans. Returns the updated state; callers save.
   GameState _stampPunchcard(GameState state, {String? todayKey}) {
     final today = todayKey ?? utcDayKey(DateTime.now());
     final nowUtc = DateTime.now().toUtc();

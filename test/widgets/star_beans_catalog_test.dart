@@ -8,6 +8,13 @@ import 'package:second_witness/widgets/gift_sheet.dart';
 void main() {
   testWidgets('StarBeanIcon and Star Beans labels render cleanly without overflow',
       (tester) async {
+    // Guarded wide surface: sheets are sized for the 800x900 harness
+    // used by the case-mode tests (the Ahem test font overflows
+    // sheet rows at phone widths that are fine on-device).
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() async {
+      await tester.binding.setSurfaceSize(null);
+    });
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(

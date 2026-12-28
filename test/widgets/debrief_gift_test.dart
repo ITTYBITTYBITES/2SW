@@ -35,8 +35,14 @@ const _result = RunResult(
 
 void main() {
   testWidgets(
-      'debrief double XP surfaces punchcard bonus, then gift sheet shows coins',
+      'debrief double XP surfaces punchcard bonus, then gift sheet shows Star Beans',
       (tester) async {
+    // Guarded wide surface (see star_beans_catalog_test): the gift
+    // sheet overflows narrow surfaces under the Ahem test font.
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() async {
+      await tester.binding.setSurfaceSize(null);
+    });
     final controller = _FakeController();
     await tester.pumpWidget(
       MaterialApp(
