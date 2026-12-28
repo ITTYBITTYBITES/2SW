@@ -24,8 +24,18 @@ class RunScreen extends StatefulWidget {
   final AppController controller;
   final bool isCaseRun;
 
-  const RunScreen(
-      {super.key, required this.controller, required this.isCaseRun});
+  /// Phase 3 flagged presentation channels (border-state frame +
+  /// hollow/filled polarity). Null means the production flags
+  /// (off by default), so existing runs render the legacy card;
+  /// tests inject an explicit config to exercise the enabled paths.
+  final StimulusChannelConfig? stimulusChannels;
+
+  const RunScreen({
+    super.key,
+    required this.controller,
+    required this.isCaseRun,
+    this.stimulusChannels,
+  });
 
   @override
   State<RunScreen> createState() => _RunScreenState();
@@ -489,6 +499,21 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         _ => AppColors.hairline,
       };
 
+  /// Phase 3 flagged channels, resolved deterministically from the
+  /// stimulus (+ round depth for the polarity gate) so the memorize
+  /// and feedback phases render the identical card. With the
+  /// production flags off this resolves to none/filled — the legacy
+  /// card — and no audio/BGM/SFX path is touched either way.
+  Widget _stimulusCard(Round round, Stimulus stimulus) {
+    final channels =
+        widget.stimulusChannels ?? StimulusChannelConfig.production();
+    return StimulusCard(
+      stimulus: stimulus,
+      borderState: channels.borderStateFor(stimulus),
+      polarity: channels.polarityFor(stimulus, depth: round.depth),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = opticById(widget.controller.effectiveThemeId);
@@ -653,7 +678,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                   ),
                 const SizedBox(height: AppSpacing.s24),
                 if (round != null && _engine.state == RunState.showing)
-                  StimulusCard(stimulus: round.stimuli[_stimulusIndex]),
+                  _stimulusCard(round, round.stimuli[_stimulusIndex]),
                 if (round != null && _engine.state == RunState.question)
                   _QuestionPrompt(round: round),
                 if (round != null && _engine.state == RunState.feedback)

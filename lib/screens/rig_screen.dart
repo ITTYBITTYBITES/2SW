@@ -186,7 +186,7 @@ class _RigScreenState extends State<RigScreen> {
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
                                     Expanded(
-                                      child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                      child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                                     ),
                                     if (equipped)
                                       Text('EQUIPPED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.volt)),

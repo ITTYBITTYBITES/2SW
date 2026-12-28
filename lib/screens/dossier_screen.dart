@@ -309,7 +309,7 @@ class _DossierScreenState extends State<DossierScreen> {
                                           child: Column(
                                             crossAxisAlignment: CrossAxisAlignment.start,
                                             children: [
-                                              Text(log.title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                              Text(log.title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                                               const SizedBox(height: 2),
                                               Text(unlocked ? log.text : '████████████████████ (Depth ${log.milestoneDepth} required)',
                                                   style: TextStyle(fontSize: 11, color: unlocked ? AppColors.textPrimary : AppColors.textSecondary)),

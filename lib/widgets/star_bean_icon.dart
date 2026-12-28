@@ -49,7 +49,7 @@ class _StarBeanPainter extends CustomPainter {
     final radius = size.width * 0.16;
     final starPath = Path();
     const points = 5;
-    final angle = math.pi / points;
+    const angle = math.pi / points;
     for (int i = 0; i < points * 2; i++) {
       final r = (i % 2 == 0) ? radius : radius * 0.45;
       final currAngle = i * angle - math.pi / 2;
