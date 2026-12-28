@@ -33,4 +33,4 @@ jobs:
         run: dart run test/run_tests.dart
 
       - name: Run widget tests
-        run: flutter test
+        run: flutter test test/widgets
