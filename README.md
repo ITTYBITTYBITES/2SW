@@ -4,6 +4,11 @@
 stimulus sequence, then answer under time pressure as depth ramps up.
 Pure-Dart game core in `lib/core/`, Flutter UI/services around it.
 
+This is an **Android-only** repository: there is no `ios/` directory
+and no buildable `web/` platform directory (web code paths such as
+`kIsWeb` storage/no-op gateways exist, but no web scaffold — do not
+run `flutter create .`).
+
 Design and architecture specs live in `docs/` (`01` screens/modals,
 `02` roster/cosmetics, `03` progression/seasonal, `04` monetization/
 state, `05` tech architecture, `06` art asset brief).
@@ -34,6 +39,23 @@ state, `05` tech architecture, `06` art asset brief).
   a live ad object so the post-run gate is accurate; rewarded loads
   finishing after timeout are disposed, never shown late. Core ad
   gate rules unchanged.
+- **Settings sheet (PR #5):** the Hub gear icon opens a real modal
+  settings sheet (SFX/music on-off + volumes, haptics, Restore
+  Purchases, version/credits), reusing the Dossier settings panel.
+  Reset Progress is deferred (would need a core schema decision).
+- **Accessibility (PR #5):** stimulus cards, choice buttons and HUD
+  counters carry `Semantics` labels (colour/shape/direction, depth,
+  shields, XP), and HUD numerals clamp text scaling so large system
+  fonts cannot overflow the tunnel.
+- **Ad UX (PR #5):** rewarded loads show a modal loading indicator
+  with Cancel at the crate/trial call sites (45s load timeout,
+  playback-safe once showing), the BGM bed ducks while an ad is on
+  screen and resumes after, and the Hub banner reserves a fixed
+  60dp slot so the nav bar never jumps on ad load/fail.
+- **CI & tests (PR #5):** `.github/workflows/ci.yml` runs
+  `flutter pub get`, `flutter analyze lib`, `dart analyze test`,
+  `dart run test/run_tests.dart` and `flutter test` on PRs and
+  pushes to `main`. Widget tests live in `test/widgets/`.
 - **Transitions:** Hub -> Run fades/rises over the shared dark canvas;
   results/debrief keep Material dialog transitions.
 
@@ -60,8 +82,13 @@ as-is. BGM provenance: `assets/audio/sfx/CC0_SOURCES.md`.
 ```sh
 flutter pub get
 flutter analyze lib        # expect 0 issues
+dart analyze test
 dart run test/run_tests.dart   # expect 88 passed / 0 failed
+flutter test               # widget tests in test/widgets/
 ```
+
+Deferred post-v1 (not added): `TelemetryService` usage,
+`firebase_analytics`, and `flutter_localizations`.
 
 Note: the sandboxed analysis environments used for recent PR audits
 had **no Flutter/Dart SDK installed** (`flutter`/`dart`: command not

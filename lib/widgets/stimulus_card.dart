@@ -16,8 +16,22 @@ class StimulusCard extends StatelessWidget {
 
   const StimulusCard({super.key, required this.stimulus, this.size = 220});
 
+  /// Screen-reader description of this stimulus, e.g.
+  /// "CYAN TRIANGLE, arrow pointing LEFT".
+  String get semanticsLabel =>
+      '${stimulus.color.label} ${stimulus.shape.label}, '
+      'arrow pointing ${stimulus.direction.label}';
+
   @override
   Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      label: semanticsLabel,
+      child: ExcludeSemantics(child: _buildCard()),
+    );
+  }
+
+  Widget _buildCard() {
     return SizedBox(
       width: size,
       height: size * 0.72,

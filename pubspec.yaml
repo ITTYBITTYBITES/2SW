@@ -33,11 +33,11 @@ flutter:
     - assets/seals/
     - assets/modals/
     - assets/swatches/
-    - assets/audio/
     - assets/audio/bgm/
     # Only the 6 used AudioCues (ogg resolved first by LiveAudioGateway);
-    # listing files individually keeps unused SFX + CC0_SOURCES.md out
-    # of the APK instead of bundling the whole sfx/ directory.
+    # listing files individually keeps the unused reference .wav files
+    # and CC0_SOURCES.md out of the APK instead of bundling the whole
+    # sfx/ directory. Do NOT add a recursive assets/audio/ entry.
     - assets/audio/sfx/click.ogg
     - assets/audio/sfx/correct.ogg
     - assets/audio/sfx/wrong.ogg

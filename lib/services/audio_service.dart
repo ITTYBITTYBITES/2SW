@@ -61,6 +61,7 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   final int _currentSlot = 0; // fixed slot 0: seamless loop, never rotates
   bool _isPlayingBgm = false;
   bool _isInActiveRun = false;
+  bool _bgmDuckedForAd = false;
   bool _disposed = false;
 
   /// Track currently loaded on the dedicated BGM player (its native
@@ -350,7 +351,10 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
         _bgmPlayerPrimary?.pause();
       }
     } else if (state == AppLifecycleState.resumed) {
-      if (_isInActiveRun && _settings.music && _settings.musicVolume > 0.0001) {
+      if (!_bgmDuckedForAd &&
+          _isInActiveRun &&
+          _settings.music &&
+          _settings.musicVolume > 0.0001) {
         _bgmPlayerPrimary?.resume();
       }
     }
@@ -491,6 +495,31 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
         onDone?.call();
       }
     });
+  }
+
+  /// Pause the BGM bed while a fullscreen ad (interstitial or
+  /// rewarded) is on screen. No-op when nothing is sounding; the
+  /// logical _isPlayingBgm/_isInActiveRun state is left untouched
+  /// so stop/resume transitions behave exactly as before.
+  Future<void> duckBgmForAd() async {
+    if (_disposed || _bgmDuckedForAd) return;
+    final player = _bgmPlayerPrimary;
+    if (player == null || player.state != PlayerState.playing) return;
+    _bgmDuckedForAd = true;
+    await player.pause();
+    debugPrint('[AudioGateway BGM] ducked for ad');
+  }
+
+  /// Resume the BGM bed ducked by duckBgmForAd(), if still in an
+  /// active, music-enabled run.
+  Future<void> restoreBgmAfterAd() async {
+    if (_disposed || !_bgmDuckedForAd) return;
+    _bgmDuckedForAd = false;
+    if (!_isInActiveRun || !_settings.music || _settings.musicVolume <= 0.0001) {
+      return;
+    }
+    await _bgmPlayerPrimary?.resume();
+    debugPrint('[AudioGateway BGM] resumed after ad');
   }
 
   @override

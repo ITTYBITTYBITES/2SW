@@ -41,8 +41,9 @@ Future<bool> showBreachRepair(
                   : () async {
                   // Phase 2: NoOp gateway returns false, so the modal
                   // stays open and the player chooses END RUN.
-                  final earned = await controller.adGateway
-                      .showRewarded(RewardedSurface.breach);
+                  final earned = await controller.withBgmDuckedForAd(
+                      () => controller.adGateway
+                          .showRewarded(RewardedSurface.breach));
                   if (earned && context.mounted) {
                     Navigator.of(context).pop(true);
                   } else if (context.mounted) {
@@ -147,8 +148,9 @@ Future<DebriefAction> showDebrief(
         if (offer.show && !offer.freeTap)
           TextButton(
             onPressed: () async {
-              final earned = await controller.adGateway
-                  .showRewarded(RewardedSurface.doubleXp);
+              final earned = await controller.withBgmDuckedForAd(
+                  () => controller.adGateway
+                      .showRewarded(RewardedSurface.doubleXp));
               if (!context.mounted) return;
               if (earned) {
                 final punchCoins =
@@ -183,6 +185,40 @@ Future<DebriefAction> showDebrief(
     ),
   );
   return action ?? DebriefAction.backToTunnel;
+}
+
+/// Exit-confirm dialog (docs/01 §3): shown before abandoning a
+/// progressed run that has already lost shields. Returns true only
+/// when the player confirms abandoning the run.
+Future<bool> showExitConfirmDialog(
+  BuildContext context, {
+  required int depth,
+  required int shieldsLost,
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogContext) => AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text('ABANDON RUN?'),
+      content: Text(
+        'You are at depth $depth and have lost '
+        '$shieldsLost shield${shieldsLost == 1 ? '' : 's'}. '
+        'Exiting ends the run now (stats are banked).',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('STAY'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('ABANDON RUN'),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
 }
 
 class _DebriefRow extends StatelessWidget {

@@ -571,3 +571,72 @@ class _SettingsPanel extends StatelessWidget {
     );
   }
 }
+
+/// Real settings sheet (Hub gear icon): reuses the Dossier
+/// [_SettingsPanel] controls (SFX/music/haptics + volumes), plus
+/// Restore Purchases and a version/credits line. Reset Progress is
+/// intentionally not offered here (no core schema change).
+Future<void> showSettingsSheet(
+    BuildContext context, AppController controller) {
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: AppColors.surface,
+    builder: (sheetContext) {
+      var restoring = false;
+      return StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.s16, AppSpacing.s24, AppSpacing.s16, AppSpacing.s24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SectionHeader('SETTINGS'),
+                ListenableBuilder(
+                  listenable: controller,
+                  builder: (context, _) =>
+                      _SettingsPanel(controller: controller),
+                ),
+                ListTile(
+                  title: const Text('RESTORE PURCHASES'),
+                  subtitle:
+                      const Text('Re-apply Play purchases on this device'),
+                  trailing: restoring
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.restore),
+                  onTap: restoring
+                      ? null
+                      : () async {
+                          setSheetState(() => restoring = true);
+                          await controller.restorePurchases();
+                          if (!context.mounted) return;
+                          setSheetState(() => restoring = false);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Purchases restored.')),
+                          );
+                        },
+                ),
+                const Hairline(),
+                const Padding(
+                  padding: EdgeInsets.only(top: AppSpacing.s8),
+                  child: Text(
+                    // Keep in sync with pubspec.yaml version.
+                    'Second Witness v4.0.0+400 · ITTYBITTYBITES',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
