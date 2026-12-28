@@ -1,8 +1,8 @@
 // Phase 4: CaseMode selector + Audit/Delta rounds + shared
 // Reward Briefcase debrief routing (non-core layers only).
 //
-// Covers: catalogue defaults (standard/dailyCase/auditDelta
-// selectable, future modes reserved), generator invariant (exactly
+// Covers: catalogue defaults (all five modes selectable since
+// Phase 4c), generator invariant (exactly
 // one attribute differs), selector rendering/switching without
 // overflow at narrow widths and large text scales, Hub integration
 // (ENTER launches the selected mode), a seeded Audit/Delta round
@@ -96,22 +96,33 @@ Future<void> _drain(WidgetTester tester) async {
 
 void main() {
   group('CaseMode catalogue', () {
-    test('selectable modes are standard, dailyCase, auditDelta', () {
+    test('selectable modes are all five, in catalogue order', () {
       expect(
         CaseMode.selectable,
-        [CaseMode.standard, CaseMode.dailyCase, CaseMode.auditDelta],
+        [
+          CaseMode.standard,
+          CaseMode.dailyCase,
+          CaseMode.auditDelta,
+          CaseMode.stroopGauntlet,
+          CaseMode.deadDrop,
+        ],
       );
     });
 
-    test('future modes are reserved with stable ids, not selectable', () {
-      expect(CaseMode.stroopGauntlet.availableNow, isFalse);
-      expect(CaseMode.deadDrop.availableNow, isFalse);
+    test('all modes are available with stable ids and short labels', () {
+      for (final mode in CaseMode.values) {
+        expect(mode.availableNow, isTrue, reason: mode.id);
+      }
       expect(
         CaseMode.values.map((m) => m.id),
         ['standard', 'daily_case', 'audit_delta', 'stroop_gauntlet', 'dead_drop'],
       );
-      expect(CaseMode.selectable, isNot(contains(CaseMode.stroopGauntlet)));
-      expect(CaseMode.selectable, isNot(contains(CaseMode.deadDrop)));
+      expect(
+        CaseMode.values.map((m) => m.shortLabel),
+        ['STD', 'DAILY', 'AUDIT Δ', 'STROOP', 'DROP'],
+      );
+      expect(CaseMode.stroopGauntlet.label, 'STROOP GAUNTLET');
+      expect(CaseMode.deadDrop.label, 'DEAD DROP');
     });
   });
 
@@ -162,11 +173,12 @@ void main() {
             reason: mode.id);
       }
       expect(find.byKey(const ValueKey('case-mode-stroop_gauntlet')),
-          findsNothing);
-      expect(find.byKey(const ValueKey('case-mode-dead_drop')), findsNothing);
+          findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('case-mode-dead_drop')), findsOneWidget);
       expect(find.bySemanticsLabel('STANDARD mode'), findsOneWidget);
       expect(
-        tester.widget<Text>(find.text('STANDARD')).style?.color,
+        tester.widget<Text>(find.text('STD')).style?.color,
         AppColors.volt,
       );
       expect(tester.takeException(), isNull);
@@ -194,7 +206,7 @@ void main() {
         AppColors.volt,
       );
       expect(
-        tester.widget<Text>(find.text('STANDARD')).style?.color,
+        tester.widget<Text>(find.text('STD')).style?.color,
         AppColors.textSecondary,
       );
       expect(tester.takeException(), isNull);
@@ -245,7 +257,7 @@ void main() {
 
       expect(find.byType(CaseModeSelector), findsOneWidget);
       expect(
-        tester.widget<Text>(find.text('STANDARD')).style?.color,
+        tester.widget<Text>(find.text('STD')).style?.color,
         AppColors.volt,
       );
 

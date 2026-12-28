@@ -568,7 +568,7 @@ class _CaseModeChip extends StatelessWidget {
             ),
           ),
           child: Text(
-            mode.label,
+            mode.shortLabel,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             // Clamped like the run HUD so large system font scales
@@ -578,7 +578,7 @@ class _CaseModeChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w800,
-              letterSpacing: 1.1,
+              letterSpacing: 0.8,
               color: selected ? AppColors.volt : AppColors.textSecondary,
             ),
           ),

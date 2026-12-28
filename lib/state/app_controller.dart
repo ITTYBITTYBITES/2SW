@@ -20,6 +20,7 @@ import '../core/roster_catalog.dart';
 import '../core/run_engine.dart';
 import '../core/storage_service.dart';
 import '../data/gear_catalog.dart';
+import '../data/operatives.dart';
 import '../widgets/gift_sheet.dart';
 
 import '../services/ad_service.dart' as live_ads;
@@ -422,12 +423,13 @@ class AppController extends ChangeNotifier {
   /// Also grants (docs/02 §6, docs/03 §3-5): per-run Coins, milestone XP
   /// (rank-up / depth tier / streak / prestige), comeback + return-streak
   /// cadence rewards, and one ad-punchcard stamp for the day.
-  Future<GiftSheetData?> finishRun(RunResult result) async {
+  Future<GiftSheetData?> finishRun(RunResult result,
+      {int bonusCoins = 0}) async {
     final beforeBestDepth = _state.bestDepth;
     final beforeClearance = _state.clearance.id;
     final beforeBestStreak = _state.bestStreak;
     final beforePrestige = _state.clearanceInfo.prestigeStars;
-    // Exact coin balance before ANY grant this banking pass (run coins,
+    // Exact Star Bean balance before ANY grant this banking pass (run beans,
     // cadence, pack bonuses, punchcard completion). The gift sheet
     // displays this delta verbatim, so display can never drift from
     // the real balance change.
@@ -454,9 +456,13 @@ class AppController extends ChangeNotifier {
     final clearanceAfterBank = _state.clearance.id;
     final prestigeAfterBank = _state.clearanceInfo.prestigeStars;
 
-    // Coins (docs/02 §6): +10/run, +20 new best depth, +50 case clear.
+    // Star Beans (docs/02 §6): +10/run, +20 new best depth, +50 case
+    // clear, plus any UI-layer burst bonus (Stroop Gauntlet).
     final newBestDepth = result.maxDepth > beforeBestDepth;
-    final coinsGranted = 10 + (newBestDepth ? 20 : 0) + (result.caseCleared ? 50 : 0);
+    final coinsGranted = 10 +
+        (newBestDepth ? 20 : 0) +
+        (result.caseCleared ? 50 : 0) +
+        bonusCoins;
     _state = _state.copyWith(coins: _state.coins + coinsGranted);
 
     // Return streak (docs/03 §3): consecutive UTC days with a completed run.
@@ -949,6 +955,30 @@ class AppController extends ChangeNotifier {
     await _save();
     notifyListeners();
     return (true, 'Log declassified successfully!');
+  }
+
+  /// Phase 4c Dead Drop: completing a sequence declassifies the
+  /// next dossier log (in profile order) whose milestone depth the
+  /// player has already reached — free, no bean cost. Returns the
+  /// newly unlocked entry (for the debrief callout), or null when
+  /// no eligible locked log remains.
+  OperativeLoreEntry? unlockNextLogFromDeadDrop(OperativeProfile profile) {
+    OperativeLoreEntry? next;
+    for (final entry in profile.logEntries) {
+      if (!_unlockedLogIds.contains(entry.id) &&
+          _state.bestDepth >= entry.milestoneDepth) {
+        next = entry;
+        break;
+      }
+    }
+    if (next == null) return null;
+    _unlockedLogIds.add(next.id);
+    final pending =
+        _storage?.write(_unlockedLogsKey, _unlockedLogIds.join(','));
+    if (pending != null) unawaited(pending);
+    unawaited(_save());
+    notifyListeners();
+    return next;
   }
 
   Future<(bool, String)> unlockAndEquipGear(GearItem item) async {
