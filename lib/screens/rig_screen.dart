@@ -372,15 +372,16 @@ class _RigScreenState extends State<RigScreen> {
                                       MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () async {
-                                  final success = await widget.controller
-                                      .grantTrial(theme.id);
+                                  final (success, punchCoins) =
+                                      await widget.controller.grantTrial(theme.id);
                                   if (!context.mounted) return;
+                                  final message = success
+                                      ? (punchCoins > 0
+                                          ? '24h trial unlocked for ${theme.name}! Punchcard complete — +$punchCoins coins!'
+                                          : '24h trial unlocked for ${theme.name}!')
+                                      : 'Trial ad unavailable.';
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(success
-                                          ? '24h trial unlocked for ${theme.name}!'
-                                          : 'Trial ad unavailable.'),
-                                    ),
+                                    SnackBar(content: Text(message)),
                                   );
                                 },
                                 child: const Text('TRY 24H',
@@ -732,15 +733,16 @@ class _RigScreenState extends State<RigScreen> {
                 const SizedBox(width: AppSpacing.s8),
                 OutlinedButton(
                   onPressed: () async {
-                    final success =
+                    final (success, punchCoins) =
                         await widget.controller.grantTrial(theme.id);
                     if (!context.mounted) return;
+                    final message = success
+                        ? (punchCoins > 0
+                            ? '24h trial unlocked for ${theme.name}! Punchcard complete — +$punchCoins coins!'
+                            : '24h trial unlocked for ${theme.name}!')
+                        : 'Trial ad unavailable.';
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(success
-                            ? '24h trial unlocked for ${theme.name}!'
-                            : 'Trial ad unavailable.'),
-                      ),
+                      SnackBar(content: Text(message)),
                     );
                   },
                   child: const Text('TRY 24H'),

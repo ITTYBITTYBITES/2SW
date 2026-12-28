@@ -130,10 +130,17 @@ Future<DebriefAction> showDebrief(
         if (offer.show && offer.freeTap)
           TextButton(
             onPressed: () async {
-              await controller.applyDoubleXp(result.xpEarned);
-              if (context.mounted) {
-                Navigator.of(context).pop(DebriefAction.runAgain);
+              final punchCoins =
+                  await controller.applyDoubleXp(result.xpEarned);
+              if (!context.mounted) return;
+              if (punchCoins > 0) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                      content:
+                          Text('Punchcard complete — +$punchCoins coins!')),
+                );
               }
+              Navigator.of(context).pop(DebriefAction.runAgain);
             },
             child: const Text('DOUBLE XP — FREE'),
           ),
@@ -144,8 +151,16 @@ Future<DebriefAction> showDebrief(
                   .showRewarded(RewardedSurface.doubleXp);
               if (!context.mounted) return;
               if (earned) {
-                await controller.applyDoubleXp(result.xpEarned);
+                final punchCoins =
+                    await controller.applyDoubleXp(result.xpEarned);
                 if (!context.mounted) return;
+                if (punchCoins > 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                        content:
+                            Text('Punchcard complete — +$punchCoins coins!')),
+                  );
+                }
                 Navigator.of(context).pop(DebriefAction.runAgain);
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(

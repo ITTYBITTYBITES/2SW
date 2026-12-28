@@ -29,6 +29,11 @@ state, `05` tech architecture, `06` art asset brief).
   (same keys as Android files) behind conditional imports, probing at
   startup and mirroring/falling back to in-memory storage if
   localStorage throws (private browsing/quota). Android is unaffected.
+- **AdMob preload (audit fix):** interstitial loads are single-flight
+  guarded with bounded backoff retry; `interstitialPreloaded` requires
+  a live ad object so the post-run gate is accurate; rewarded loads
+  finishing after timeout are disposed, never shown late. Core ad
+  gate rules unchanged.
 - **Transitions:** Hub -> Run fades/rises over the shared dark canvas;
   results/debrief keep Material dialog transitions.
 
@@ -38,14 +43,17 @@ Do not modify `lib/core/**`, `test/run_tests.dart`, or
 `android/key.properties` in feature/polish work. All PR #2/#3/#4
 changes stayed outside these paths.
 
-## Known asset note (F3)
+## SFX assets (F3, resolved)
 
-The six bundled `assets/audio/sfx/*.ogg` cues are currently
-byte-identical copies of `assets/audio/bgm/gameplay_01_observing.ogg`
-(verified by checksum). Distinct `.wav` cues exist on disk but are not
-bundled and some cues have no wav counterpart, so there is no safe
-drop-in swap yet — replace the `.ogg` files with real cue recordings
-when available. BGM provenance: `assets/audio/sfx/CC0_SOURCES.md`.
+The six bundled `assets/audio/sfx/*.ogg` cues (`click`, `correct`,
+`wrong`, `breach`, `caseCleared`, `gift`) were previously
+byte-identical copies of the BGM track (~30s music excerpts that held
+an SFX voice for their whole length). They are now short, distinct
+synthesized cues (0.08–0.60s, generated deterministically by
+`tools/generate_sfx_cues.py`); filenames and `pubspec.yaml` entries
+are unchanged, and the BGM loop/SFX-pool isolation is untouched.
+The unbundled reference `.wav` files in the same directory are left
+as-is. BGM provenance: `assets/audio/sfx/CC0_SOURCES.md`.
 
 ## Build & verify
 

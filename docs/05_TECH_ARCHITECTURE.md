@@ -215,17 +215,26 @@ so they resolve under the Web `base-href`. Skip entries with
   in-memory mirror on failure), F5 (`_prevQuestionAttribute` guard),
   and the direct `web` dependency in `pubspec.yaml`.
 - **Audit follow-ups:** F8 (`run_modals.dart` unnecessary
-  non-null assertion) fixed. F9 partially fixed: the Hub daily-crate
-  sheet now surfaces the exact coin delta (incl. punchcard +200) via
-  `claimCrate`; `applyDoubleXp` / `grantTrial` still grant a possible
-  punchcard completion silently (snackbar / immediate re-run) — a UX
-  surfacing decision, not yet implemented. F3 is an **asset note
-  only**: the six bundled `assets/audio/sfx/*.ogg` cues are
-  byte-identical copies of `gameplay_01_observing.ogg` (verified by
-  MD5); distinct `.wav` cues exist on disk but are not bundled and
-  several cues have no wav counterpart, so no safe drop-in swap
-  exists — replace the `.ogg` files with real cue recordings when
-  available (see `assets/audio/sfx/CC0_SOURCES.md` for BGM provenance).
+  non-null assertion) fixed and re-confirmed. F9 fixed: the Hub
+  daily-crate sheet surfaces the exact coin delta (incl. punchcard
+  +200) via `claimCrate`, and `applyDoubleXp` / `grantTrial` now
+  return the punchcard coins they landed so their callers surface a
+  "Punchcard complete" snackbar instead of granting silently.
+  F3 resolved: the six bundled `assets/audio/sfx/*.ogg` cues (formerly
+  byte-identical copies of `gameplay_01_observing.ogg`, ~230 KB each)
+  are regenerated short distinct cues (0.08–0.60 s) by
+  `tools/generate_sfx_cues.py`; filenames/pubspec entries unchanged.
+- **AdMob preload audit:** `lib/services/ad_service.dart` now guards
+  interstitial loads single-flight (`_loadInFlight`), retries failed
+  loads with bounded backoff (5s/15s/30s/60s/60s, max 5, reset on
+  success or explicit preload), disposes any replaced ad, and makes
+  `interstitialPreloaded` require a live ad object. `showInterstitial`
+  fails open on throw, and rewarded loads finishing after the caller
+  timeout are disposed instead of shown late (timeout raised to
+  120s to cover full playback). `removeAds`/`directorsAccess`/web
+  guards verified: web uses NoOp gateways, the core gate checks
+  `isAdFree` + season pass, banners stay hub-only. Core gate rules
+  unchanged.
 - **Protected boundaries:** `lib/core/**`, `test/run_tests.dart`, and
   `android/key.properties` are not modified by PR #2/#3/#4 work.
 - **Verification limitation:** the analysis sandbox used for these PRs
