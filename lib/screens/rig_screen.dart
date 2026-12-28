@@ -31,7 +31,7 @@ Future<String> grantTrialMessage(
   final (success, punchCoins) = await controller.grantTrial(themeId);
   if (!success) return 'Trial ad unavailable.';
   return punchCoins > 0
-      ? '24h trial unlocked for $themeName! Punchcard complete — +$punchCoins coins!'
+      ? '24h trial unlocked for $themeName! Punchcard complete — +$punchCoins star beans!'
       : '24h trial unlocked for $themeName!';
 }
 
@@ -144,7 +144,7 @@ class _RigScreenState extends State<RigScreen> {
                       style: Theme.of(context).textTheme.headlineLarge),
                   const SizedBox(height: AppSpacing.s8),
                   Text(
-                    'COINS: ${state.coins} · DUST: ${state.dust}',
+                    'STAR BEANS: ${state.coins} · DUST: ${state.dust}',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: AppColors.gold,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -590,8 +590,8 @@ class _RigScreenState extends State<RigScreen> {
                             SnackBar(
                               content: Text(
                                 bought
-                                    ? 'Purchased ${outfit.name} for ${outfit.coinCost} Coins!'
-                                    : 'Need ${outfit.coinCost} Coins (have ${widget.controller.state.coins}).',
+                                    ? 'Purchased ${outfit.name} for ${outfit.coinCost} Star Beans!'
+                                    : 'Need ${outfit.coinCost} Star Beans (have ${widget.controller.state.coins}).',
                               ),
                             ),
                           );
@@ -1006,7 +1006,7 @@ class _OperativeRow extends StatelessWidget {
                   : (owned
                       ? 'OWNED'
                       : (outfit.coinShop
-                          ? '${outfit.coinCost} COINS'
+                          ? '${outfit.coinCost} STAR BEANS'
                           : 'PACK'));
               return ChoiceChip(
                 // Visible equipped checkmark + volt label/border on the

@@ -108,7 +108,7 @@ void main() {
 
     await tester.tap(find.text('CLAIM'));
     await tester.pumpAndSettle();
-    expect(find.text('+200 COINS'), findsOneWidget);
+    expect(find.text('+200 STAR BEANS'), findsOneWidget);
   });
 
   testWidgets('grantTrialMessage surfaces punchcard coins', (tester) async {
@@ -118,6 +118,6 @@ void main() {
       'Solaris',
     );
     expect(message, contains('24h trial unlocked for Solaris!'));
-    expect(message, contains('Punchcard complete — +200 coins!'));
+    expect(message, contains('Punchcard complete — +200 star beans!'));
   });
 }

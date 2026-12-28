@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import '../widgets/asset_resolver.dart';
 import '../widgets/gift_sheet.dart';
 import '../widgets/identity_sheet.dart';
+import '../widgets/star_bean_icon.dart';
 import '../widgets/tunnel_painter.dart';
 import '../widgets/ui_helpers.dart';
 import 'dossier_screen.dart';
@@ -259,14 +260,29 @@ class HubScreen extends StatelessWidget {
                             ),
                       ),
                       const SizedBox(height: AppSpacing.s4),
-                      Text(
-                        'COINS: ${state.coins} · DUST: ${state.dust}',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: AppColors.gold,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures()
-                              ],
-                            ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'STAR BEANS: ${state.coins} ',
+                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  color: AppColors.gold,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures()
+                                  ],
+                                ),
+                          ),
+                          const StarBeanIcon(size: 14),
+                          Text(
+                            ' · DUST: ${state.dust}',
+                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  color: AppColors.gold,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures()
+                                  ],
+                                ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: AppSpacing.s12),
                       SizedBox(
@@ -376,7 +392,7 @@ class HubScreen extends StatelessWidget {
                                 GiftSheetData(
                                   title: 'REWARD CRATE CLAIMED',
                                   subtitle: crateCoinsEarned > 0
-                                      ? 'Punchcard complete: starter outfit + $crateCoinsEarned coins.'
+                                      ? 'Punchcard complete: starter outfit + $crateCoinsEarned star beans.'
                                       : 'Daily supply briefcase opened.',
                                   headerLabel: 'REWARD BRIEFCASE',
                                   artworkKey: 'crate_reward',

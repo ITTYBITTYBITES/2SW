@@ -138,7 +138,7 @@ Future<DebriefAction> showDebrief(
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                       content:
-                          Text('Punchcard complete — +$punchCoins coins!')),
+                          Text('Punchcard complete — +$punchCoins star beans!')),
                 );
               }
               Navigator.of(context).pop(DebriefAction.runAgain);
@@ -160,7 +160,7 @@ Future<DebriefAction> showDebrief(
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                         content:
-                            Text('Punchcard complete — +$punchCoins coins!')),
+                            Text('Punchcard complete — +$punchCoins star beans!')),
                   );
                 }
                 Navigator.of(context).pop(DebriefAction.runAgain);

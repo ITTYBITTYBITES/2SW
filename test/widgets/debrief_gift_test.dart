@@ -72,9 +72,9 @@ void main() {
     await tester.tap(find.text('WATCH TO DOUBLE XP'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Punchcard complete — +200 coins!'), findsOneWidget);
+    expect(find.text('Punchcard complete — +200 star beans!'), findsOneWidget);
 
     await tester.pumpAndSettle();
-    expect(find.text('+200 COINS'), findsOneWidget);
+    expect(find.text('+200 STAR BEANS'), findsOneWidget);
   });
 }

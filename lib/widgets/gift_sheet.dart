@@ -9,6 +9,7 @@ import '../core/pack_engine.dart';
 import '../core/roster_catalog.dart';
 import '../theme/app_theme.dart';
 import 'asset_resolver.dart';
+import 'star_bean_icon.dart';
 
 enum GiftSheetAction { collect, equipAndOpenRig, openRig }
 
@@ -197,8 +198,8 @@ class _GiftSheet extends StatelessWidget {
                 ),
               if (gift.effectiveCoins > 0)
                 _GiftRow(
-                  label: 'COIN DELTA',
-                  value: '+${gift.effectiveCoins} COINS',
+                  label: 'BEAN DELTA',
+                  value: '+${gift.effectiveCoins} STAR BEANS',
                   accent: AppColors.gold,
                 ),
               if (gift.effectiveDust > 0)
@@ -296,27 +297,42 @@ class _GiftRow extends StatelessWidget {
   const _GiftRow({required this.label, required this.value, this.accent});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s4),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(label, style: Theme.of(context).textTheme.labelLarge),
-            Flexible(
-              child: Text(
-                value,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: accent ?? AppColors.textPrimary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+  Widget build(BuildContext context) {
+    final isBeanDelta = label == 'BEAN DELTA';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.labelLarge),
+          Flexible(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (isBeanDelta) ...[
+                  const StarBeanIcon(size: 14),
+                  const SizedBox(width: 4),
+                ],
+                Flexible(
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: accent ?? AppColors.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _PackRow extends StatelessWidget {
