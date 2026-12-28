@@ -12,8 +12,14 @@ run `flutter create .`).
 Design and architecture specs live in `docs/` (`01` screens/modals,
 `02` roster/cosmetics, `03` progression/seasonal, `04` monetization/
 state, `05` tech architecture, `06` art asset brief).
+`docs/DRIFT_AUDIT.md` is the reconciliation layer: it records what
+actually shipped per phase, the canonical terminology/flags/test
+inventory, and where the older spec docs lag the code. When README,
+the specs, and this file disagree, the code (then this repo's
+verification commands) wins — and the drift should be fixed in the
+same PR.
 
-## Current state (main + PR #2 / #3 / #4)
+## Current state (main through PR #8 / Phase 4c)
 
 - **Seamless BGM (PR #2):** one loaded track loops natively
   (`ReleaseMode.loop`) on a dedicated player; runs only fade 120ms and
@@ -27,9 +33,12 @@ state, `05` tech architecture, `06` art asset brief).
 - **Decoy-rhythm cues (PR #3):** from depth 10 the HUD can warn
   `DIRECTION FLIP — RE-READ` (only when both consecutive rounds asked
   DIRECTION) or `ECHO DECOY — RE-READ`, presentation only.
-- **Coins exactness (PR #3):** the gift sheet shows the exact coin
-  balance delta across run coins, return-streak cadence, every pack
-  opened, and any punchcard completion — display matches the balance.
+- **Star Beans exactness (PR #3):** the gift sheet shows the exact
+  Star Bean balance delta across run beans, return-streak cadence,
+  every pack opened, any burst bonus, and any punchcard completion —
+  display matches the balance. (The persisted serialization key is
+  still `coins` in core — that is internal and must not change; all
+  user-facing text says Star Beans / BEAN DELTA.)
 - **Web storage (PR #3/#4):** `package:web`-backed `localStorage`
   (same keys as Android files) behind conditional imports, probing at
   startup and mirroring/falling back to in-memory storage if
@@ -52,18 +61,35 @@ state, `05` tech architecture, `06` art asset brief).
   playback-safe once showing), the BGM bed ducks while an ad is on
   screen and resumes after, and the Hub banner reserves a fixed
   60dp slot so the nav bar never jumps on ad load/fail.
-- **CI & tests (PR #5):** `.github/workflows/ci.yml` runs
-  `flutter pub get`, `flutter analyze lib`, `dart analyze test`,
-  `dart run test/run_tests.dart` and `flutter test` on PRs and
-  pushes to `main`. Widget tests live in `test/widgets/`.
+- **CI & tests (PR #5, pinned PR #6):** `.github/workflows/ci.yml`
+  runs on PRs to `main` and pushes to `main`, pinned to Flutter
+  **3.35.1** (do not float `channel: stable`): `flutter pub get`,
+  `flutter analyze lib`, `dart analyze test`,
+  `dart run test/run_tests.dart`, `flutter test test/widgets`
+  (49 widget tests in `test/widgets/`).
+- **Flagged stimulus channels (PR #6):** optional border-state frame
+  and hollow/filled polarity rendering, off by default behind
+  compile-time flags (see Build & verify). Production runs render the
+  legacy card; the channels never touch engine timing or audio.
+- **Case modes (PR #7/#8):** the Hub's single-row selector offers all
+  five modes — STANDARD and DAILY CASE (core-engine runs), plus three
+  UI-layer sessions that share the same debrief/Reward Briefcase tail:
+  AUDIT Δ (spot the one changed attribute), STROOP GAUNTLET (call the
+  ink, not the word; +5 Star Beans per correct call), and DEAD DROP
+  (2–4 step sequence recall that declassifies the next eligible
+  dossier log). Selector chips show short labels (`STD`, `DROP`, …)
+  so five chips fit one phone-width row; assistive names use the
+  full mode label.
 - **Transitions:** Hub -> Run fades/rises over the shared dark canvas;
   results/debrief keep Material dialog transitions.
 
 ## Protected boundaries
 
 Do not modify `lib/core/**`, `test/run_tests.dart`, or
-`android/key.properties` in feature/polish work. All PR #2/#3/#4
-changes stayed outside these paths.
+`android/key.properties` in feature/polish work. All changes
+through PR #8 stayed outside these paths (verified per-PR with
+`git diff -- lib/core/ test/run_tests.dart android/key.properties`,
+which must be empty).
 
 ## SFX assets (F3, resolved)
 
@@ -81,20 +107,32 @@ as-is. BGM provenance: `assets/audio/sfx/CC0_SOURCES.md`.
 
 ```sh
 flutter pub get
-flutter analyze lib        # expect 0 issues
+flutter analyze lib            # expect 0 issues
 dart analyze test
-dart run test/run_tests.dart   # expect 88 passed / 0 failed
-flutter test               # widget tests in test/widgets/
+dart run test/run_tests.dart   # core checks; expect 0 failed
+flutter test test/widgets      # 49 widget tests
 ```
 
-Deferred post-v1 (not added): `TelemetryService` usage,
-`firebase_analytics`, and `flutter_localizations`.
+Use Flutter **3.35.1** locally to match CI (newer/older SDKs can
+flag different lints). The five verification commands above are
+exactly the CI steps; there is no separate local-only test list.
+CI is the canonical verification path — run the commands locally
+if you have the SDK, otherwise rely on the PR's CI `verify` job.
 
-Note: the sandboxed analysis environments used for recent PR audits
-had **no Flutter/Dart SDK installed** (`flutter`/`dart`: command not
-found), so analyze/tests were not run there — the commands above have
-not been verified in-sandbox and should be run on a machine with the
-SDK (or CI) before merging/release.
+Compile-time flags (all default off/false; pass with
+`--dart-define=NAME=true`):
+
+- `STIMULUS_BORDER_CHANNEL` — flagged border-state frame on stimulus
+  cards (`bool.fromEnvironment`, `lib/widgets/stimulus_card.dart`).
+- `STIMULUS_POLARITY_CHANNEL` — hollow/filled polarity rendering.
+
+AdMob/app IDs in `lib/core/app_config.dart` additionally accept
+`String.fromEnvironment` overrides (core-owned; see that file).
+
+Deferred post-v1 (not added): `firebase_analytics` and
+`flutter_localizations`. (An unused `TelemetryService` scaffold was
+removed as dead code in the Phase 4c audit; see
+`docs/DRIFT_AUDIT.md`.)
 
 No `flutter clean` or release builds are part of the normal audit
 workflow; stage files by explicit path (never `git add -A`).

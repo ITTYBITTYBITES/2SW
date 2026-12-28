@@ -1,6 +1,6 @@
 // Phase 2/3: Briefcase / Crate / Case Unseal reveal sheet (docs/01 §5).
 // Binds resolved briefcase/envelope artwork, displays explicit reward metadata
-// (item name, rarity, set/category, XP/coin/dust/pity deltas), and offers a
+// (item name, rarity, set/category, XP/Star Bean/dust/pity deltas), and offers a
 // conditional Equip / Open in Rig action only when a matching loadout ID exists.
 
 import 'package:flutter/material.dart';

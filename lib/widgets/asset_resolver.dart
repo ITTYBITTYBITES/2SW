@@ -36,13 +36,16 @@ abstract final class AssetResolver {
     'op_05': 'assets/roster/op_05.png',
   };
 
+  // Labels mirror OperativesCatalog profile names (data/operatives.dart
+  // is the canonical name source; keep these in sync — the identity
+  // picker and the Dossier must show the same name per operative).
   static const List<({String id, String label, String assetPath})>
       selectableAvatars = [
-    (id: 'op_01', label: 'VESPER', assetPath: 'assets/roster/op_01.png'),
-    (id: 'op_02', label: 'KROMA', assetPath: 'assets/roster/op_02.png'),
-    (id: 'op_03', label: 'AXIOM', assetPath: 'assets/roster/op_03.png'),
+    (id: 'op_01', label: 'WITNESS', assetPath: 'assets/roster/op_01.png'),
+    (id: 'op_02', label: 'CHROMA', assetPath: 'assets/roster/op_02.png'),
+    (id: 'op_03', label: 'GEOMETRY', assetPath: 'assets/roster/op_03.png'),
     (id: 'op_04', label: 'VECTOR', assetPath: 'assets/roster/op_04.png'),
-    (id: 'op_05', label: 'NULL', assetPath: 'assets/roster/op_05.png'),
+    (id: 'op_05', label: 'KINETIC', assetPath: 'assets/roster/op_05.png'),
   ];
 
   /// Exact outfit PNGs currently bundled under assets/roster/.
