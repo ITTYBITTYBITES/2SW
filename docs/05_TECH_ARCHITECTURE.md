@@ -84,10 +84,14 @@ lib/
     pack_engine.dart        Drop rolls, pity, set-bias, Dust forging
   services/
     ad_service.dart         Live AdMob gateway adapter
+    audio_service.dart      LiveAudioGateway: seamless looping BGM bed + SFX pool
     billing_service.dart    Live Play Billing gateway adapter
     leaderboard_service.dart Live Play Games gateway adapter
     telemetry_service.dart  Typed analytics event logger
     crashlytics_service.dart Firebase Crashlytics error boundary
+    web_storage.dart        Conditional-import factory (web impl / stub elsewhere)
+    web_storage_web.dart    package:web localStorage StorageService (+ memory mirror)
+    web_storage_stub.dart   Non-web stub (in-memory; Android never calls it)
   widgets/
     tunnel_painter.dart     Fake-3D warp tunnel
     stimulus_card.dart      Shape + colour + arrow inside shape, visual only
@@ -152,20 +156,25 @@ so they resolve under the Web `base-href`. Skip entries with
 
 ## 8. 6-Track Gameplay BGM & SFX Audio System Specification
 
-- **Gameplay-Only BGM**:
+- **Gameplay-Only BGM (PR #2 seamless loop, supersedes earlier spec)**:
   - BGM plays ONLY during active gameplay (`startGameplayBgm()`).
-  - Stops with a quick fade-out (0.5s) on hubs, menus, settings, boot, or debrief (`stopGameplayBgm()`).
-  - Playlist slot index (`_currentSlot`, 1..6) is preserved across runs so re-entering gameplay advances to the next scheduled slot (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1) instead of resetting to Slot 1.
-- **6-Track Alternating Playlist & Crossfade**:
-  - Assets: `assets/audio/bgm/` slots 1..6 (`gameplay_01_observing.ogg` .. `gameplay_06_transmission.ogg`), wrapping 6 -> 1.
-  - Crossfades between slots over 1.25s during active runs.
+  - On run end it fades 120ms and **pauses** (`stopGameplayBgm()`); the
+    loaded looping source is preserved and `resume()`d next run, so the
+    loop is continuous across runs with no stop/rebuild/re-decode.
+  - `_currentSlot` is fixed at 0: the track does **not** rotate per run.
+- **6-Track Alternating Playlist**:
+  - Assets: `assets/audio/bgm/` slots 1..6 (`gameplay_01_observing.ogg` .. `gameplay_06_transmission.ogg`).
+  - The loaded track loops natively (`ReleaseMode.loop`); there is no
+    slot-to-slot crossfade during a run. The 120ms fade is used only on
+    run start/stop transitions.
   - CC0 1.0 Provenance & Preparation Spec:
     - Slot 1 source: `ObservingTheStar.ogg` (SHA-256 `d208059cbe7b21154a9b7844d98ac9ad754617a5a321c5e507d203a907abe665`).
     - Slot 6 source: `transmission.ogg` (SHA-256 `5749841250bf836795f9f83334dc46bc1debf5cf13700a48ab3a873662f64d7e`).
     - Prep spec: RMS 0.075, peak 0.88 (-1.1 dBFS), 0.05s edge fades, 44.1kHz stereo OGG Vorbis.
 - **SFX Safeguards & Persistence**:
-  - 1,000 ms minimum per-cue rate floor and duplicate trigger suppression.
-  - Bounded voice pool (max 4 concurrent SFX players) with no voice stealing when saturated.
+  - 80 ms minimum per-cue rate floor (`_sfxRateFloor`) and duplicate trigger suppression.
+  - Bounded voice pool (max 4 concurrent SFX players) with no voice stealing when saturated; voices are claimed synchronously via `_claimSfxVoice()` reservations (PR #4, F2).
+  - Pitch-tiered streak chimes (PR #3) play on the SFX pool only; pitched voices are remembered and their 1.0 rate is restored before their next ordinary cue.
   - Independent Music and SFX volume channels persisted locally and synced with `AppSettings` state.
 
 ## 9. Do Not guardrails
@@ -183,3 +192,54 @@ so they resolve under the Web `base-href`. Skip entries with
   removes choices.
 - Do not use strobe effects at high depth.
 - Do not let `depth` decrease on a wrong answer.
+
+## 10. Addendum — PR #2 / #3 / #4 state (2026-12-28 audit)
+
+- **PR #2 (merged):** seamless BGM (single loaded `ReleaseMode.loop`
+  source, 120ms run-transition fade, pause/resume — never rotated or
+  re-decoded), run game-feel (pulse/shake/streak heat, input buffer),
+  pacing hooks (SIGNAL SHIFT banners, debrief callout), Rig live optic
+  previews and Hub flavour lines.
+- **PR #3 (merged):** exact coin balance-delta gift display (run +
+  cadence + all packs + punchcard), every earned pack opened;
+  pitch-tiered streak chimes at 6/10/15+ on the SFX pool only;
+  presentation-only decoy-rhythm cues at depth >= 10 (`DIRECTION FLIP`
+  gated on consecutive DIRECTION rounds, `ECHO DECOY` on an echoed
+  correct value); Hub -> Run fade/slide transition; web
+  `localStorage`-backed storage behind conditional imports.
+- **PR #4 (follow-up fixes):** F1 (`openOne` returns `PackResult`,
+  `pack` assigned in `finishRun` scope), F7 (`final coinsGranted`, dead
+  cadence top-up removed), F2 (atomic SFX voice claims via
+  `_reservedVoices`/`_pitchedVoiceIndices`, no timer rate-restore,
+  `final _currentSlot`), F4/F6 (`package:web` migration with an
+  in-memory mirror on failure), F5 (`_prevQuestionAttribute` guard),
+  and the direct `web` dependency in `pubspec.yaml`.
+- **Audit follow-ups:** F8 (`run_modals.dart` unnecessary
+  non-null assertion) fixed and re-confirmed. F9 fixed: the Hub
+  daily-crate sheet surfaces the exact coin delta (incl. punchcard
+  +200) via `claimCrate`, and `applyDoubleXp` / `grantTrial` now
+  return the punchcard coins they landed so their callers surface a
+  "Punchcard complete" snackbar instead of granting silently.
+  F3 resolved: the six bundled `assets/audio/sfx/*.ogg` cues (formerly
+  byte-identical copies of `gameplay_01_observing.ogg`, ~230 KB each)
+  are regenerated short distinct cues (0.08–0.60 s) by
+  `tools/generate_sfx_cues.py`; filenames/pubspec entries unchanged.
+- **AdMob preload audit:** `lib/services/ad_service.dart` now guards
+  interstitial loads single-flight (`_loadInFlight`), retries failed
+  loads with bounded backoff (5s/15s/30s/60s/60s, max 5, reset on
+  success or explicit preload), disposes any replaced ad, and makes
+  `interstitialPreloaded` require a live ad object. `showInterstitial`
+  fails open on throw, and rewarded loads finishing after the caller
+  timeout are disposed instead of shown late (timeout raised to
+  120s to cover full playback). `removeAds`/`directorsAccess`/web
+  guards verified: web uses NoOp gateways, the core gate checks
+  `isAdFree` + season pass, banners stay hub-only. Core gate rules
+  unchanged.
+- **Protected boundaries:** `lib/core/**`, `test/run_tests.dart`, and
+  `android/key.properties` are not modified by PR #2/#3/#4 work.
+- **Verification limitation:** the analysis sandbox used for these PRs
+  has no Flutter/Dart SDK (`flutter`/`dart`: command not found), so
+  `flutter analyze` and `dart run test/run_tests.dart` were **not**
+  run there. Run `flutter pub get`, `flutter analyze lib`, and
+  `dart run test/run_tests.dart` (expect 0 analyzer errors and
+  88 passed) on a machine with the SDK before release.

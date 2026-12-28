@@ -121,6 +121,7 @@ class _BootSequenceScreenState extends State<BootSequenceScreen>
     final stopwatch = Stopwatch()..start();
     while (_loadProgress < 1.0 && mounted) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!mounted) break;
       final elapsed = stopwatch.elapsedMilliseconds;
       setState(() {
         _loadProgress = (elapsed / 1350).clamp(0.0, 1.0);

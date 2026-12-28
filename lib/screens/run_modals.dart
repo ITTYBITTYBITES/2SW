@@ -89,6 +89,9 @@ Future<DebriefAction> showDebrief(
     runMultiplier: runMultiplier,
     isWeb: kIsWeb,
   );
+  // F8: final alias so the null check below promotes cleanly
+  // (removes the unnecessary non-null assertion diagnostic).
+  final calloutText = callout;
   final action = await showDialog<DebriefAction>(
     context: context,
     barrierDismissible: false,
@@ -110,10 +113,10 @@ Future<DebriefAction> showDebrief(
           if (isCaseRun)
             _DebriefRow(
                 'CASE', result.caseCleared ? '✓ CLEARED' : '✗ NOT CLEARED'),
-          if (callout != null) ...[
+          if (calloutText != null) ...[
             const SizedBox(height: AppSpacing.s8),
             Text(
-              callout!,
+              calloutText,
               style: TextStyle(
                 color: AppColors.gold,
                 fontSize: 13,
@@ -127,10 +130,17 @@ Future<DebriefAction> showDebrief(
         if (offer.show && offer.freeTap)
           TextButton(
             onPressed: () async {
-              await controller.applyDoubleXp(result.xpEarned);
-              if (context.mounted) {
-                Navigator.of(context).pop(DebriefAction.runAgain);
+              final punchCoins =
+                  await controller.applyDoubleXp(result.xpEarned);
+              if (!context.mounted) return;
+              if (punchCoins > 0) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                      content:
+                          Text('Punchcard complete — +$punchCoins coins!')),
+                );
               }
+              Navigator.of(context).pop(DebriefAction.runAgain);
             },
             child: const Text('DOUBLE XP — FREE'),
           ),
@@ -141,8 +151,16 @@ Future<DebriefAction> showDebrief(
                   .showRewarded(RewardedSurface.doubleXp);
               if (!context.mounted) return;
               if (earned) {
-                await controller.applyDoubleXp(result.xpEarned);
+                final punchCoins =
+                    await controller.applyDoubleXp(result.xpEarned);
                 if (!context.mounted) return;
+                if (punchCoins > 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                        content:
+                            Text('Punchcard complete — +$punchCoins coins!')),
+                  );
+                }
                 Navigator.of(context).pop(DebriefAction.runAgain);
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(

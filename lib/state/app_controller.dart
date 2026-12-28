@@ -435,7 +435,7 @@ class AppController extends ChangeNotifier {
 
     // Coins (docs/02 §6): +10/run, +20 new best depth, +50 case clear.
     final newBestDepth = result.maxDepth > beforeBestDepth;
-    var coinsGranted = 10 + (newBestDepth ? 20 : 0) + (result.caseCleared ? 50 : 0);
+    final coinsGranted = 10 + (newBestDepth ? 20 : 0) + (result.caseCleared ? 50 : 0);
     _state = _state.copyWith(coins: _state.coins + coinsGranted);
 
     // Return streak (docs/03 §3): consecutive UTC days with a completed run.
@@ -471,7 +471,6 @@ class AppController extends ChangeNotifier {
         claimed.add(id);
         cadenceGranted = true;
         milestoneXp += cadenceReward[0];
-        coinsGranted += cadenceReward[1];
         _state = _state.copyWith(
           coins: _state.coins + cadenceReward[1],
           activePaletteId:
@@ -527,17 +526,33 @@ class AppController extends ChangeNotifier {
     // after the first). `pack` keeps the highest-priority one for the
     // sheet; coin display below uses the exact balance delta, so
     // multi-pack coin totals are reported correctly either way.
+    // F1: openOne RETURNS the PackResult and `pack` is assigned here
+    // in finishRun() scope (not captured/assigned inside the local
+    // function), so Dart preserves type promotion on `pack` below.
+    // Every earned pack is opened first; `pack ??= opened` then only
+    // guards the assignment, never the opening.
     PackResult? pack;
-    void openOne(PackSource source) {
+    PackResult openOne(PackSource source) {
       final opened = _packEngine.openPack(_state, source);
       _state = _packEngine.applyPackResult(_state, opened);
-      pack ??= opened;
+      return opened;
     }
 
-    if (result.caseCleared) openOne(PackSource.casePack);
-    if (crossedTiers.isNotEmpty) openOne(PackSource.depth);
-    if (cadenceGranted && streakDays == 7) openOne(PackSource.streak7);
-    if (comeback) openOne(PackSource.comeback);
+    if (result.caseCleared) {
+      pack = openOne(PackSource.casePack);
+    }
+    if (crossedTiers.isNotEmpty) {
+      final opened = openOne(PackSource.depth);
+      pack ??= opened;
+    }
+    if (cadenceGranted && streakDays == 7) {
+      final opened = openOne(PackSource.streak7);
+      pack ??= opened;
+    }
+    if (comeback) {
+      final opened = openOne(PackSource.comeback);
+      pack ??= opened;
+    }
 
     // One punchcard stamp per UTC day for completing a run (docs/03 §5).
     _state = _stampPunchcard(_state, todayKey: today);
@@ -659,11 +674,17 @@ class AppController extends ChangeNotifier {
     return state.copyWith(punchcard: card, coins: coins, ownedOutfitIds: owned);
   }
 
-  Future<void> applyDoubleXp(int runXpEarned) async {
-    if (runXpEarned <= 0) return;
+  /// Returns the punchcard coins landed by this call's stamp
+  /// (+200 when the stamp completes the card, else 0) so callers
+  /// can surface the bonus instead of granting it silently (F9).
+  Future<int> applyDoubleXp(int runXpEarned) async {
+    if (runXpEarned <= 0) return 0;
     _state = _state.copyWith(xp: _state.xp + runXpEarned);
+    final coinsBeforeStamp = _state.coins;
     _state = _stampPunchcard(_state);
+    final punchcardCoins = _state.coins - coinsBeforeStamp;
     await _save();
+    return punchcardCoins;
   }
 
   bool _crateClaiming = false;
@@ -799,17 +820,17 @@ class AppController extends ChangeNotifier {
 
   bool _trialInFlight = false;
 
-  Future<bool> grantTrial(String themeId) async {
-    if (_trialInFlight) return false;
+  Future<(bool, int)> grantTrial(String themeId) async {
+    if (_trialInFlight) return (false, 0);
     _trialInFlight = true;
     try {
       // No rewarded ads on web (and no trials as a knock-on).
-      if (kIsWeb) return false;
+      if (kIsWeb) return (false, 0);
       final today = utcDayKey(DateTime.now());
       // Once per optic per UTC day (docs/02 §5), and never while a
       // trial for this theme is already active.
-      if (_trialDays[themeId] == today) return false;
-      if (_state.isTrialActiveFor(themeId, DateTime.now())) return false;
+      if (_trialDays[themeId] == today) return (false, 0);
+      if (_state.isTrialActiveFor(themeId, DateTime.now())) return (false, 0);
       // Dedicated trial surface: the core RewardedSurface enum has no
       // themeTrial value and core edits beyond the two Pass-1 fixes
       // are out of scope, so the trial goes through the rewarded
@@ -817,20 +838,22 @@ class AppController extends ChangeNotifier {
       // surface value; only the reward outcome matters).
       debugPrint('[Trial] themeTrial rewarded surface for $themeId');
       final earned = await adGateway.showRewarded(RewardedSurface.doubleXp);
-      if (!earned) return false;
+      if (!earned) return (false, 0);
       final now = DateTime.now().toUtc();
       final expiry = now.add(const Duration(hours: 24)).toIso8601String();
       _state = _state.copyWith(
         trials: {..._state.trials, themeId: expiry},
       );
+      final coinsBeforeStamp = _state.coins;
       _state = _stampPunchcard(_state, todayKey: today);
+      final punchcardCoins = _state.coins - coinsBeforeStamp;
       _trialDays[themeId] = today;
       await _storage?.write(
         _trialDaysKey,
         _trialDays.entries.map((e) => '${e.key}=${e.value}').join(','),
       );
       await _save();
-      return true;
+      return (true, punchcardCoins);
     } finally {
       _trialInFlight = false;
     }
