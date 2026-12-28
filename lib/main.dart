@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 
+import 'data/case_mode.dart';
 import 'screens/boot_sequence_screen.dart';
 import 'screens/dossier_screen.dart';
 import 'screens/hub_screen.dart';
@@ -48,7 +49,11 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _index = 0;
 
-  Future<void> _startRun({required bool isCaseRun}) async {
+  /// Phase 4: Hub-selected case mode (defaults to standard).
+  CaseMode _caseMode = CaseMode.standard;
+
+  Future<void> _startRun(
+      {required CaseMode mode, required bool isCaseRun}) async {
     // Cohesive-instrument transition: Hub and Run share the same dark
     // canvas, so a short fade + 4% rise reads as one continuous
     // surface rather than a hard cut (and reverses smoothly on pop).
@@ -61,6 +66,7 @@ class _MainShellState extends State<MainShell> {
         pageBuilder: (_, __, ___) => RunScreen(
           controller: widget.controller,
           isCaseRun: isCaseRun,
+          caseMode: mode,
         ),
         transitionsBuilder: (_, animation, __, child) => FadeTransition(
           opacity: animation,
@@ -91,6 +97,8 @@ class _MainShellState extends State<MainShell> {
           HubScreen(
             controller: widget.controller,
             onStartRun: _startRun,
+            caseMode: _caseMode,
+            onCaseModeChanged: (mode) => setState(() => _caseMode = mode),
             onOpenRig: () => setState(() => _index = 2),
           ),
           DossierScreen(controller: widget.controller),

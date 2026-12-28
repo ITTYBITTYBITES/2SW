@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/audio_service.dart';
+import '../data/case_mode.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/asset_resolver.dart';
@@ -39,9 +40,16 @@ Future<(bool, int)> claimDailyCrate(AppController controller) async {
 
 class HubScreen extends StatelessWidget {
   final AppController controller;
-  final void Function({required bool isCaseRun}) onStartRun;
+  final void Function({required CaseMode mode, required bool isCaseRun})
+      onStartRun;
   final VoidCallback? onSettingsTap;
   final VoidCallback? onOpenRig;
+
+  /// Phase 4: active case mode for the selector row (owned by the
+  /// shell; defaults to standard so existing constructions behave
+  /// exactly as before).
+  final CaseMode caseMode;
+  final ValueChanged<CaseMode>? onCaseModeChanged;
 
   const HubScreen({
     super.key,
@@ -49,6 +57,8 @@ class HubScreen extends StatelessWidget {
     required this.onStartRun,
     this.onSettingsTap,
     this.onOpenRig,
+    this.caseMode = CaseMode.standard,
+    this.onCaseModeChanged,
   });
 
   @override
@@ -164,7 +174,10 @@ class HubScreen extends StatelessWidget {
                         onTap: () {
                           controller.audioGateway.playSfx(AudioCue.click);
                           controller.triggerHapticLight();
-                          onStartRun(isCaseRun: controller.dailyAvailable);
+                          onCaseModeChanged?.call(CaseMode.dailyCase);
+                          onStartRun(
+                              mode: CaseMode.dailyCase,
+                              isCaseRun: controller.dailyAvailable);
                         },
                         child: Container(
                           width: double.infinity,
@@ -239,13 +252,28 @@ class HubScreen extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: AppSpacing.s24),
+                      // Phase 4: compact single-row case-mode selector;
+                      // ENTER below launches the selected mode.
+                      CaseModeSelector(
+                        value: caseMode,
+                        onChanged: (mode) {
+                          controller.audioGateway.playSfx(AudioCue.click);
+                          controller.triggerHapticLight();
+                          onCaseModeChanged?.call(mode);
+                        },
+                      ),
+                      const SizedBox(height: AppSpacing.s12),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton(
                           onPressed: () {
                             controller.audioGateway.playSfx(AudioCue.click);
                             controller.triggerHapticLight();
-                            onStartRun(isCaseRun: false);
+                            onStartRun(
+                                mode: caseMode,
+                                isCaseRun: caseMode == CaseMode.dailyCase
+                                    ? controller.dailyAvailable
+                                    : false);
                           },
                           child: const Text('ENTER THE TUNNEL  ▶'),
                         ),
@@ -465,6 +493,93 @@ class HubScreen extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Phase 4: compact single-row case-mode selector for the Hub.
+/// One row of selectable modes (available catalogue entries only),
+/// no cards or extra navigation. Selection is controlled by the
+/// caller (MainShell owns the active mode; default standard).
+class CaseModeSelector extends StatelessWidget {
+  final CaseMode value;
+  final ValueChanged<CaseMode>? onChanged;
+
+  const CaseModeSelector({super.key, required this.value, this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final modes = CaseMode.selectable;
+    final handler = onChanged;
+    return Row(
+      children: [
+        for (var i = 0; i < modes.length; i++) ...[
+          if (i > 0) const SizedBox(width: AppSpacing.s8),
+          Expanded(
+            child: _CaseModeChip(
+              mode: modes[i],
+              selected: modes[i] == value,
+              onTap: handler == null ? null : () => handler(modes[i]),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _CaseModeChip extends StatelessWidget {
+  final CaseMode mode;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  const _CaseModeChip({
+    required this.mode,
+    required this.selected,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      button: true,
+      selected: selected,
+      label: '${mode.label} mode',
+      child: InkWell(
+        key: ValueKey('case-mode-${mode.id}'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.s8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.volt.withValues(alpha: 0.14)
+                : AppColors.surface.withValues(alpha: 0.6),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? AppColors.volt : AppColors.hairline,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Text(
+            mode.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            // Clamped like the run HUD so large system font scales
+            // cannot overflow the row.
+            textScaler: MediaQuery.textScalerOf(context)
+                .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.1,
+              color: selected ? AppColors.volt : AppColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
