@@ -376,6 +376,7 @@ class HubScreen extends StatelessWidget {
                             // indicator); everyone else gets the modal
                             // loading indicator with Cancel while the
                             // rewarded ad loads/shows. Null = cancelled.
+                            if (!context.mounted) return;
                             final claimed = controller.state.directorsAccess
                                 ? await claimDailyCrate(controller)
                                 : await withAdLoadingIndicator<(bool, int)>(

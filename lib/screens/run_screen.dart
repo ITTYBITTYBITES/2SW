@@ -25,16 +25,16 @@ class RunScreen extends StatefulWidget {
   final bool isCaseRun;
 
   /// Phase 3 flagged presentation channels (border-state frame +
-  /// hollow/filled polarity). Production flags default off, so
-  /// existing runs render the legacy card; tests inject an explicit
-  /// config to exercise the enabled paths.
-  final StimulusChannelConfig stimulusChannels;
+  /// hollow/filled polarity). Null means the production flags
+  /// (off by default), so existing runs render the legacy card;
+  /// tests inject an explicit config to exercise the enabled paths.
+  final StimulusChannelConfig? stimulusChannels;
 
   const RunScreen({
     super.key,
     required this.controller,
     required this.isCaseRun,
-    this.stimulusChannels = const StimulusChannelConfig.production(),
+    this.stimulusChannels,
   });
 
   @override
@@ -504,12 +504,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// and feedback phases render the identical card. With the
   /// production flags off this resolves to none/filled — the legacy
   /// card — and no audio/BGM/SFX path is touched either way.
-  Widget _stimulusCard(Round round, Stimulus stimulus) => StimulusCard(
-        stimulus: stimulus,
-        borderState: widget.stimulusChannels.borderStateFor(stimulus),
-        polarity:
-            widget.stimulusChannels.polarityFor(stimulus, depth: round.depth),
-      );
+  Widget _stimulusCard(Round round, Stimulus stimulus) {
+    final channels =
+        widget.stimulusChannels ?? StimulusChannelConfig.production();
+    return StimulusCard(
+      stimulus: stimulus,
+      borderState: channels.borderStateFor(stimulus),
+      polarity: channels.polarityFor(stimulus, depth: round.depth),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -910,6 +913,14 @@ class _ChoiceGrid extends StatelessWidget {
                       fontWeight: FontWeight.w800,
                     ),
                   ),
+          ),
+          ),
+        );
+      },
+    );
+  }
+}
+                ),
           ),
           ),
         );
