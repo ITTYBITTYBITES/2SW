@@ -49,11 +49,30 @@ class _MainShellState extends State<MainShell> {
   int _index = 0;
 
   Future<void> _startRun({required bool isCaseRun}) async {
+    // Cohesive-instrument transition: Hub and Run share the same dark
+    // canvas, so a short fade + 4% rise reads as one continuous
+    // surface rather than a hard cut (and reverses smoothly on pop).
+    // Results (debrief dialog / gift sheet) keep Material's built-in
+    // fade/scale dialog transitions over this same canvas.
     final openRig = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => RunScreen(
+      PageRouteBuilder<bool>(
+        transitionDuration: const Duration(milliseconds: 260),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (_, __, ___) => RunScreen(
           controller: widget.controller,
           isCaseRun: isCaseRun,
+        ),
+        transitionsBuilder: (_, animation, __, child) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.04),
+              end: Offset.zero,
+            ).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+            ),
+            child: child,
+          ),
         ),
       ),
     );

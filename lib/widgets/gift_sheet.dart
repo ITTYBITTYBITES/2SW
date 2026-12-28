@@ -23,8 +23,10 @@ class GiftSheetData {
   final String? stampName;
   final String? frameName;
   final String? paletteName;
-  final PackResult? pack; // earned pack drop, if any
-  final int coinsEarned; // pack Coins bonus (0 when no pack)
+  final PackResult? pack; // primary earned pack drop, if any
+  final int coinsEarned; // exact Coins balance delta for this grant
+  // (run/cadence/pack/punchcard coins combined, per AppController);
+  // 0 only when the grant moved no coins (e.g. Hub crate XP sheet).
   final String? setName; // operative set display name
   final double? setCompletionAfter; // 0.0..1.0 after applying pack
 
