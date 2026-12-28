@@ -318,7 +318,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     if (_auditPhase != _AuditPhase.question) return;
     final round = _auditRound!;
     final isTimeout = picked == null;
-    final correct = !isTimeout && round.isCorrectPick(picked!);
+    final correct = !isTimeout && round.isCorrectPick(picked);
     widget.controller.audioGateway.playSfx(
       correct ? AudioCue.correct : AudioCue.wrong,
     );
