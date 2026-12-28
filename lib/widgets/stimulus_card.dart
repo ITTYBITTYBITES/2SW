@@ -66,11 +66,14 @@ class StimulusChannelConfig {
   });
 
   /// Compile-time flags; absent dart-defines resolve to false.
+  /// Read via String.fromEnvironment (== 'true') so this stays a
+  /// valid const constructor — bool.fromEnvironment is not
+  /// const-evaluable (analyzer: invalid_constant).
   const StimulusChannelConfig.production()
       : borderChannelEnabled =
-            bool.fromEnvironment('STIMULUS_BORDER_CHANNEL'),
+            String.fromEnvironment('STIMULUS_BORDER_CHANNEL') == 'true',
         polarityChannelEnabled =
-            bool.fromEnvironment('STIMULUS_POLARITY_CHANNEL'),
+            String.fromEnvironment('STIMULUS_POLARITY_CHANNEL') == 'true',
         polarityMinDepth = defaultPolarityMinDepth;
 
   static int _channelIndex(Stimulus stimulus) =>
