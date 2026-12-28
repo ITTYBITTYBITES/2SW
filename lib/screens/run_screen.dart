@@ -79,6 +79,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   String? _decoyCue;
   Stimulus? _prevTarget;
   String? _prevCorrectValue;
+  Attribute? _prevQuestionAttribute;
 
   @override
   void initState() {
@@ -130,12 +131,17 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// Presentation-only decoy telegraph (depth >= 10): warns when the
   /// target direction flips vs last round or the answer echoes the
   /// previous round's correct value — breaking muscle-memory taps.
+  /// F5: DIRECTION FLIP only fires when BOTH consecutive rounds asked
+  /// about direction (same colour+shape with a flipped direction is
+  /// only a direction trap when direction was actually being read).
   void _updateDecoyCue(Round round) {
     String? cue;
     if (round.depth >= 10) {
       final target = round.stimuli[round.targetIndex];
       final prev = _prevTarget;
       if (prev != null &&
+          round.questionAttribute == Attribute.direction &&
+          _prevQuestionAttribute == Attribute.direction &&
           target.color == prev.color &&
           target.shape == prev.shape &&
           target.direction != prev.direction) {
@@ -148,6 +154,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     final target = round.stimuli[round.targetIndex];
     _prevTarget = target;
     _prevCorrectValue = round.correctValue;
+    _prevQuestionAttribute = round.questionAttribute;
     if (_decoyCue != cue) {
       setState(() => _decoyCue = cue);
     }
@@ -428,6 +435,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _decoyCue = null;
     _prevTarget = null;
     _prevCorrectValue = null;
+    _prevQuestionAttribute = null;
   }
 
   /// ONE actionable debrief callout (docs-style) most-missed

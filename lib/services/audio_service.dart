@@ -58,7 +58,7 @@ Uint8List generate440HzWav({double durationSeconds = 0.5, int sampleRate = 44100
 
 class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   AppSettings _settings = const AppSettings();
-  int _currentSlot = 0; // 0..5 index, wraps (index + 1) % 6 on clean exit
+  final int _currentSlot = 0; // fixed slot 0: seamless loop, never rotates
   bool _isPlayingBgm = false;
   bool _isInActiveRun = false;
   bool _disposed = false;
@@ -77,6 +77,20 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   Timer? _fadeTimer;
 
   final List<AudioPlayer> _sfxPool = [];
+
+  /// F2: SFX pool voice indices currently reserved by an in-flight
+  /// cue. _playSfxOnVoice/_playPitchedCue await asset resolution
+  /// before the voice starts sounding, so player.state alone cannot
+  /// stop two rapid cues claiming the same voice — the reservation
+  /// is taken synchronously in _claimSfxVoice() and released when
+  /// the cue attempt finishes.
+  final Set<int> _reservedVoices = {};
+
+  /// F2: SFX voice indices whose playback rate was pitched away
+  /// from 1.0 by playStreakChime. Ordinary cues restore 1.0 before
+  /// playing on such a voice (see _playSfxOnVoice) — no timer-based
+  /// rate restore, which could fire mid-cue or after disposal.
+  final Set<int> _pitchedVoiceIndices = {};
 
   // All stream subscriptions, cancelled in dispose().
   StreamSubscription<String>? _globalLogSub;
@@ -183,6 +197,8 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     _disposed = true;
     _isPlayingBgm = false;
     _isInActiveRun = false;
+    _reservedVoices.clear();
+    _pitchedVoiceIndices.clear();
     _fadeTimer?.cancel();
     _fadeTimer = null;
     await _globalLogSub?.cancel();
@@ -518,14 +534,28 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
       return;
     }
 
-    for (var i = 0; i < _sfxPool.length; i++) {
-      final player = _sfxPool[i];
-      if (player.state != PlayerState.playing) {
-        unawaited(_playSfxOnVoice(i, player, cue, _settings.sfxVolume));
-        return;
-      }
+    final voiceIndex = _claimSfxVoice();
+    if (voiceIndex == null) {
+      debugPrint('[AudioGateway SFX] All $_maxSfxVoices voices busy; dropped cue: ${cue.name}');
+      return;
     }
-    debugPrint('[AudioGateway SFX] All $_maxSfxVoices voices busy; dropped cue: ${cue.name}');
+    unawaited(
+      _playSfxOnVoice(voiceIndex, _sfxPool[voiceIndex], cue, _settings.sfxVolume),
+    );
+  }
+
+  /// F2: atomically claim a free SFX voice. Runs synchronously
+  /// (no await between the state check and the reservation), so
+  /// back-to-back cues can never both claim the same voice while
+  /// the first is still awaiting asset resolution.
+  int? _claimSfxVoice() {
+    for (var i = 0; i < _sfxPool.length; i++) {
+      if (_reservedVoices.contains(i)) continue;
+      if (_sfxPool[i].state == PlayerState.playing) continue;
+      _reservedVoices.add(i);
+      return i;
+    }
+    return null;
   }
 
   Future<void> _playSfxOnVoice(
@@ -534,29 +564,44 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     AudioCue cue,
     double volume,
   ) async {
-    final sfxPath = await _resolveSfxAsset(cue);
-    if (sfxPath == null) return;
-    debugPrint(
-      '[AudioGateway SFX] Voice $voiceIndex playing cue: ${cue.name} ($sfxPath) at vol $volume',
-    );
-    final ok = await _playAssetBytes(
-      player,
-      sfxPath,
-      volume,
-      channel: 'SFX[$voiceIndex:${cue.name}]',
-      supportsDuration: false,
-    );
-    if (!ok) {
+    try {
+      // F2: a voice previously pitched by playStreakChime gets its
+      // unity rate back BEFORE this ordinary cue plays on it.
+      if (_pitchedVoiceIndices.contains(voiceIndex)) {
+        _pitchedVoiceIndices.remove(voiceIndex);
+        try {
+          await player.setPlaybackRate(1.0);
+        } catch (e) {
+          debugPrint('[AudioGateway SFX] Voice $voiceIndex rate restore unavailable: $e');
+        }
+      }
+      final sfxPath = await _resolveSfxAsset(cue);
+      if (sfxPath == null) return;
       debugPrint(
-        '[AudioGateway SFX] Voice $voiceIndex failed for $sfxPath (no 440Hz fallback)',
+        '[AudioGateway SFX] Voice $voiceIndex playing cue: ${cue.name} ($sfxPath) at vol $volume',
       );
+      final ok = await _playAssetBytes(
+        player,
+        sfxPath,
+        volume,
+        channel: 'SFX[$voiceIndex:${cue.name}]',
+        supportsDuration: false,
+      );
+      if (!ok) {
+        debugPrint(
+          '[AudioGateway SFX] Voice $voiceIndex failed for $sfxPath (no 440Hz fallback)',
+        );
+      }
+    } finally {
+      _reservedVoices.remove(voiceIndex);
     }
   }
 
   /// Pitch-tiered streak chime (streak 6 / 10 / 15+), played on the
   /// SEPARATE SFX pool at an ascending playback rate per tier. The
-  /// BGM bed is never paused, stopped, or restarted by this — the
-  /// voice's rate is restored to 1.0 after the short cue.
+  /// BGM bed is never paused, stopped, or restarted by this. The
+  /// claimed voice is remembered in _pitchedVoiceIndices and gets
+  /// its 1.0 rate restored before its next ordinary cue (F2).
   void playStreakChime(int tier) {
     if (_disposed || !_settings.soundFx || _settings.sfxVolume <= 0.0001) {
       return;
@@ -571,17 +616,23 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     final volume = (_settings.sfxVolume * (1.0 + clampedTier * 0.08))
         .clamp(0.0, 1.0);
     _lastCueTimes[cue] = DateTime.now();
-    for (var i = 0; i < _sfxPool.length; i++) {
-      final player = _sfxPool[i];
-      if (player.state != PlayerState.playing) {
-        unawaited(_playPitchedCue(i, player, cue, rates[clampedTier], volume));
-        debugPrint(
-          '[AudioGateway Streak] tier=$clampedTier cue=${cue.name} rate=${rates[clampedTier]}',
-        );
-        return;
-      }
+    final voiceIndex = _claimSfxVoice();
+    if (voiceIndex == null) {
+      debugPrint('[AudioGateway Streak] all SFX voices busy; chime dropped');
+      return;
     }
-    debugPrint('[AudioGateway Streak] all SFX voices busy; chime dropped');
+    unawaited(
+      _playPitchedCue(
+        voiceIndex,
+        _sfxPool[voiceIndex],
+        cue,
+        rates[clampedTier],
+        volume,
+      ),
+    );
+    debugPrint(
+      '[AudioGateway Streak] tier=$clampedTier cue=${cue.name} rate=${rates[clampedTier]}',
+    );
   }
 
   Future<void> _playPitchedCue(
@@ -591,32 +642,31 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     double rate,
     double volume,
   ) async {
-    final sfxPath = await _resolveSfxAsset(cue);
-    if (sfxPath == null) return;
     try {
-      await player.setPlaybackRate(rate);
-    } catch (e) {
-      debugPrint('[AudioGateway Streak] setPlaybackRate unavailable: $e');
-    }
-    final ok = await _playAssetBytes(
-      player,
-      sfxPath,
-      volume,
-      channel: 'Streak[$voiceIndex:tier]',
-      supportsDuration: false,
-    );
-    if (!ok) {
-      debugPrint('[AudioGateway Streak] voice $voiceIndex failed for $sfxPath');
-    }
-    // Restore unity rate once the short cue has played, so the shared
-    // pool voice is pitch-correct for the next ordinary cue.
-    Timer(const Duration(milliseconds: 450), () async {
+      final sfxPath = await _resolveSfxAsset(cue);
+      if (sfxPath == null) return;
+      // F2: remember this voice as pitched. Its 1.0 rate is restored
+      // by the next ordinary cue on it (see _playSfxOnVoice) — no
+      // timer racing the cue or outliving dispose().
+      _pitchedVoiceIndices.add(voiceIndex);
       try {
-        await player.setPlaybackRate(1.0);
-      } catch (_) {
-        // Best-effort reset; a stuck rate only affects this voice.
+        await player.setPlaybackRate(rate);
+      } catch (e) {
+        debugPrint('[AudioGateway Streak] setPlaybackRate unavailable: $e');
       }
-    });
+      final ok = await _playAssetBytes(
+        player,
+        sfxPath,
+        volume,
+        channel: 'Streak[$voiceIndex:tier]',
+        supportsDuration: false,
+      );
+      if (!ok) {
+        debugPrint('[AudioGateway Streak] voice $voiceIndex failed for $sfxPath');
+      }
+    } finally {
+      _reservedVoices.remove(voiceIndex);
+    }
   }
 
   @override
