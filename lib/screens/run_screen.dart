@@ -12,6 +12,8 @@ import '../core/audio_service.dart';
 import '../core/daily_case.dart';
 import '../core/round_factory.dart';
 import '../core/run_engine.dart';
+import '../data/audit_delta.dart';
+import '../data/case_mode.dart';
 import '../services/audio_service.dart' as live_audio;
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -20,9 +22,26 @@ import '../widgets/stimulus_card.dart';
 import '../widgets/tunnel_painter.dart';
 import 'run_modals.dart';
 
+/// Audit/Delta presentation phases (UI-layer only; see _playAuditRound).
+enum _AuditPhase { showingBefore, showingAfter, question, feedback }
+
 class RunScreen extends StatefulWidget {
   final AppController controller;
   final bool isCaseRun;
+
+  /// Phase 4 case mode. [CaseMode.standard] (default) keeps the
+  /// legacy engine-driven run; [CaseMode.dailyCase] marks a case run
+  /// (also implied by [isCaseRun] for existing call sites);
+  /// [CaseMode.auditDelta] swaps in the UI-layer Audit/Delta round
+  /// flow (see _playAuditRound) without touching the core engine.
+  final CaseMode caseMode;
+
+  /// Audit/Delta only: seed for the round generator (tests pin it
+  /// for deterministic before/after pairs; null = device-random).
+  final int? auditRandomSeed;
+
+  /// Audit/Delta only: rounds per session before debrief routing.
+  final int auditRoundCount;
 
   /// Phase 3 flagged presentation channels (border-state frame +
   /// hollow/filled polarity). Null means the production flags
@@ -34,6 +53,9 @@ class RunScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.isCaseRun,
+    this.caseMode = CaseMode.standard,
+    this.auditRandomSeed,
+    this.auditRoundCount = 10,
     this.stimulusChannels,
   });
 
@@ -91,6 +113,38 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   String? _prevCorrectValue;
   Attribute? _prevQuestionAttribute;
 
+  // --- Audit/Delta session (UI-layer; core engine untouched) ---
+  _AuditPhase _auditPhase = _AuditPhase.showingBefore;
+  AuditDeltaRound? _auditRound;
+  late final math.Random _auditRng;
+  int _auditTotal = 10;
+  int _auditRoundIndex = 0;
+  int _auditCorrect = 0;
+  int _auditAnswered = 0;
+  int _auditStreak = 0;
+  int _auditBestStreak = 0;
+  int? _auditSelectedIndex;
+  bool _auditOutcomeCorrect = false;
+  final Map<String, List<bool>> _auditOutcomes = {};
+
+  static const Duration _auditExposure = Duration(milliseconds: 1000);
+  static const Duration _auditAnswerWindow = Duration(seconds: 3);
+
+  /// Currently presented audit stimulus (before, then after).
+  Stimulus get _auditStimulus => _auditPhase == _AuditPhase.showingBefore
+      ? _auditRound!.before
+      : _auditRound!.after;
+
+  /// Effective mode: explicit [RunScreen.caseMode] wins; legacy call
+  /// sites that only pass isCaseRun map to dailyCase/standard.
+  CaseMode get _effectiveMode {
+    if (widget.caseMode != CaseMode.standard) return widget.caseMode;
+    return widget.isCaseRun ? CaseMode.dailyCase : CaseMode.standard;
+  }
+
+  bool get _isAuditMode => _effectiveMode == CaseMode.auditDelta;
+  bool get _isCaseModeRun => _effectiveMode == CaseMode.dailyCase;
+
   @override
   void initState() {
     super.initState();
@@ -103,7 +157,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       vsync: this,
     );
     widget.controller.audioGateway.startGameplayBgm();
-    final config = widget.controller.runConfig(isCaseRun: widget.isCaseRun);
+    final config = widget.controller.runConfig(isCaseRun: _isCaseModeRun);
     _runMultiplier = config.multiplier;
     _engine = RunEngine(
       startingShields: config.shields,
@@ -112,7 +166,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       isCaseRun: config.isCaseRun,
       caseCheck: config.caseCheck,
     );
-    _playRound(_engine.start());
+    if (_isAuditMode) {
+      _auditTotal = widget.auditRoundCount.clamp(1, 30);
+      _auditRng = math.Random(widget.auditRandomSeed);
+      _playAuditRound();
+    } else {
+      _playRound(_engine.start());
+    }
   }
 
   @override
@@ -217,6 +277,149 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
+  /// Phase 4 Audit/Delta: two rapid stimulus states back-to-back
+  /// (before, gap, after), then a "what changed?" call. UI-layer
+  /// only — the core RunEngine is never started in this mode, and
+  /// completion banks through the shared _finishRun debrief tail
+  /// with a locally built RunResult.
+  Future<void> _playAuditRound() async {
+    final token = ++_runToken;
+    _auditRound = generateAuditDeltaRound(_auditRng);
+    _auditSelectedIndex = null;
+    _auditOutcomeCorrect = false;
+    setState(() {
+      _auditPhase = _AuditPhase.showingBefore;
+      _tunnelState = TunnelState.memorize;
+    });
+    await Future<void>.delayed(_auditExposure);
+    if (token != _runToken || !mounted) return;
+    setState(() => _auditPhase = _AuditPhase.showingAfter);
+    await Future<void>.delayed(_auditExposure);
+    if (token != _runToken || !mounted) return;
+    _questionShownAt = DateTime.now();
+    setState(() {
+      _auditPhase = _AuditPhase.question;
+      _tunnelState = TunnelState.question;
+    });
+    await Future<void>.delayed(_auditAnswerWindow);
+    if (token != _runToken || !mounted) return;
+    if (_auditPhase == _AuditPhase.question) {
+      await _onAuditAnswer(null); // timeout counts as a miss
+    }
+  }
+
+  void _handleAuditPick(Attribute attribute) {
+    if (_auditPhase == _AuditPhase.question) {
+      _onAuditAnswer(attribute);
+    }
+  }
+
+  Future<void> _onAuditAnswer(Attribute? picked) async {
+    if (_auditPhase != _AuditPhase.question) return;
+    final round = _auditRound!;
+    final isTimeout = picked == null;
+    final correct = !isTimeout && round.isCorrectPick(picked);
+    widget.controller.audioGateway.playSfx(
+      correct ? AudioCue.correct : AudioCue.wrong,
+    );
+    _auditAnswered++;
+    if (correct) {
+      _auditCorrect++;
+      _auditStreak++;
+      if (_auditStreak > _auditBestStreak) {
+        _auditBestStreak = _auditStreak;
+      }
+      // Same streak-tier chime/haptic ladder as engine runs.
+      final streakTier = _auditStreak == 6
+          ? 1
+          : _auditStreak == 10
+              ? 2
+              : (_auditStreak >= 15 && _auditStreak % 5 == 0)
+                  ? 3
+                  : 0;
+      if (streakTier > 0) {
+        widget.controller.triggerHapticMedium();
+        final gw = widget.controller.audioGateway;
+        if (gw is live_audio.LiveAudioGateway) {
+          gw.playStreakChime(streakTier);
+        }
+      } else {
+        widget.controller.triggerHapticLight();
+      }
+    } else {
+      _auditStreak = 0;
+      widget.controller.triggerHapticHeavy();
+    }
+    final shownAt = _questionShownAt;
+    _questionShownAt = null;
+    if (isTimeout) {
+      _timeoutCount++;
+    } else if (shownAt != null) {
+      _responseTimes.add(DateTime.now().difference(shownAt));
+    }
+    if (!correct) {
+      final attr = round.changedAttribute;
+      _missedByAttribute[attr.name] = (_missedByAttribute[attr.name] ?? 0) + 1;
+      if (attr == Attribute.color) {
+        final ink = round.before.color.label;
+        _missedInk[ink] = (_missedInk[ink] ?? 0) + 1;
+      }
+    }
+    (_auditOutcomes[round.changedAttribute.name] ??= []).add(correct);
+    if (!mounted) return;
+    setState(() {
+      _auditSelectedIndex = picked?.index;
+      _auditOutcomeCorrect = correct;
+      _auditPhase = _AuditPhase.feedback;
+      _tunnelState = correct ? TunnelState.correct : TunnelState.wrong;
+    });
+    if (correct) {
+      _pulseController.forward(from: 0);
+    } else {
+      _shakeController.forward(from: 0);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    if (!mounted) return;
+    if (_auditRoundIndex + 1 >= _auditTotal) {
+      await _finishRun();
+      return;
+    }
+    _auditRoundIndex++;
+    _playAuditRound();
+  }
+
+  /// Shared-debrief result for a finished Audit/Delta session:
+  /// XP/distance mirror the core per-correct constants, maxDepth is
+  /// session progress, and attribute outcomes feed the same
+  /// bankRun persistence as engine runs. No core changes.
+  RunResult _auditResult() => RunResult(
+        maxDepth: _auditAnswered,
+        correct: _auditCorrect,
+        shown: _auditAnswered,
+        bestStreak: _auditBestStreak,
+        distance: _auditCorrect * 100,
+        xpEarned: _auditCorrect * 10 * _runMultiplier,
+        zeroBlink: _auditAnswered >= 15 && _auditCorrect == _auditAnswered,
+        caseCleared: false,
+        attributeOutcomes: {
+          for (final entry in _auditOutcomes.entries)
+            entry.key: List<bool>.from(entry.value),
+        },
+      );
+
+  void _resetAuditSession() {
+    _auditRoundIndex = 0;
+    _auditCorrect = 0;
+    _auditAnswered = 0;
+    _auditStreak = 0;
+    _auditBestStreak = 0;
+    _auditOutcomes.clear();
+    _auditRound = null;
+    _auditSelectedIndex = null;
+    _auditOutcomeCorrect = false;
+    _auditPhase = _AuditPhase.showingBefore;
+  }
+
   Future<void> _onAnswer(int choiceIndex, {bool fromBuffer = false}) async {
     if (_engine.state != RunState.question) return;
     final isTimeout = choiceIndex < 0;
@@ -312,7 +515,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _finishing = true;
     _bufferedChoice = null;
     _bufferedAt = null;
-    final result = _engine.result();
+    final result = _isAuditMode ? _auditResult() : _engine.result();
     if (result.caseCleared) {
       widget.controller.audioGateway.playSfx(AudioCue.caseCleared);
       widget.controller.triggerHapticMedium();
@@ -324,7 +527,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       controller: widget.controller,
       result: result,
       runMultiplier: _runMultiplier,
-      isCaseRun: widget.isCaseRun,
+      isCaseRun: _isCaseModeRun,
       callout: _runCallout(),
     );
     if (!mounted) return;
@@ -352,17 +555,21 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       // Recompute config for the replay: consume a just-armed daily
       // double (set when the finished run cleared the case) and pick
       // up current shields/multiplier instead of reusing stale finals.
-      final config =
-          widget.controller.runConfig(isCaseRun: widget.isCaseRun);
+      final config = widget.controller.runConfig(isCaseRun: _isCaseModeRun);
       _runMultiplier = config.multiplier;
-      _engine = RunEngine(
-        startingShields: config.shields,
-        xpMultiplier: config.multiplier,
-        rankSpeedOffset: config.speedOffset,
-        isCaseRun: config.isCaseRun,
-        caseCheck: config.caseCheck,
-      );
-      _playRound(_engine.start());
+      if (_isAuditMode) {
+        _resetAuditSession();
+        _playAuditRound();
+      } else {
+        _engine = RunEngine(
+          startingShields: config.shields,
+          xpMultiplier: config.multiplier,
+          rankSpeedOffset: config.speedOffset,
+          isCaseRun: config.isCaseRun,
+          caseCheck: config.caseCheck,
+        );
+        _playRound(_engine.start());
+      }
     } else {
       Navigator.of(context).pop(false);
     }
@@ -395,6 +602,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   Future<void> _onExit() async {
     if (_finishing || _exitConfirming) return;
+    // Audit/Delta sessions are UI-layer only (core engine idle):
+    // exit pops straight back to the Hub without banking a debrief.
+    if (_isAuditMode) {
+      _runToken++;
+      if (mounted) Navigator.of(context).pop(false);
+      return;
+    }
     // Docs/01 §3: confirm before abandoning a progressed run that has
     // already lost shields.
     if (_engine.depth > 1 && _engine.shieldsLost > 0) {
@@ -463,7 +677,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   /// Depth target of the active Daily Case (depth-based kinds only).
   int? get _caseDepthTarget {
-    if (!widget.isCaseRun) return null;
+    if (!_isCaseModeRun) return null;
     return switch (widget.controller.todaysCase.kind) {
       DailyChallengeKind.reachDepth12 => 12,
       DailyChallengeKind.reachDepth15 => 15,
@@ -504,13 +718,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// and feedback phases render the identical card. With the
   /// production flags off this resolves to none/filled — the legacy
   /// card — and no audio/BGM/SFX path is touched either way.
-  Widget _stimulusCard(Round round, Stimulus stimulus) {
+  Widget _stimulusCard(Stimulus stimulus, {required int depth}) {
     final channels =
         widget.stimulusChannels ?? StimulusChannelConfig.production();
     return StimulusCard(
       stimulus: stimulus,
       borderState: channels.borderStateFor(stimulus),
-      polarity: channels.polarityFor(stimulus, depth: round.depth),
+      polarity: channels.polarityFor(stimulus, depth: depth),
     );
   }
 
@@ -603,9 +817,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                         child: Column(
                           children: [
                             Text(
-                              'DEPTH $depth · ${districtForDepth(depth)}',
-                              semanticsLabel:
-                                  'Depth $depth, ${districtForDepth(depth)}',
+                              _isAuditMode
+                                  ? 'AUDIT Δ · ROUND ${_auditRoundIndex + 1}/$_auditTotal'
+                                  : 'DEPTH $depth · ${districtForDepth(depth)}',
+                              semanticsLabel: _isAuditMode
+                                  ? 'Audit delta round ${_auditRoundIndex + 1} of $_auditTotal'
+                                  : 'Depth $depth, ${districtForDepth(depth)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
@@ -615,22 +832,41 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                   .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
                               style: Theme.of(context).textTheme.labelLarge,
                             ),
-                            Text(
-                              List.generate(_engine.shields, (_) => '♥')
-                                      .join(' ') +
-                                  List.generate(
-                                      (_engine.startingShields -
-                                          _engine.shields),
-                                      (_) => '♡').join(' '),
-                              semanticsLabel:
-                                  'Shields remaining: ${_engine.shields}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textScaler: MediaQuery.textScalerOf(context)
-                                  .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
-                              style: TextStyle(
-                                  color: AppColors.crimson, fontSize: 16),
-                            ),
+                            if (_isAuditMode)
+                              Text(
+                                '✓ $_auditCorrect/$_auditTotal',
+                                semanticsLabel:
+                                    '$_auditCorrect correct of $_auditTotal rounds',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textScaler: MediaQuery.textScalerOf(context)
+                                    .clamp(
+                                        minScaleFactor: 0.85,
+                                        maxScaleFactor: 1.15),
+                                style: TextStyle(
+                                    color: AppColors.gold,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800),
+                              )
+                            else
+                              Text(
+                                List.generate(_engine.shields, (_) => '♥')
+                                        .join(' ') +
+                                    List.generate(
+                                        (_engine.startingShields -
+                                            _engine.shields),
+                                        (_) => '♡').join(' '),
+                                semanticsLabel:
+                                    'Shields remaining: ${_engine.shields}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textScaler: MediaQuery.textScalerOf(context)
+                                    .clamp(
+                                        minScaleFactor: 0.85,
+                                        maxScaleFactor: 1.15),
+                                style: TextStyle(
+                                    color: AppColors.crimson, fontSize: 16),
+                              ),
                             if (chaseMarker.isNotEmpty)
                               Text(
                                 chaseMarker,
@@ -648,8 +884,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                       ),
                       Flexible(
                         child: Text(
-                          '+${_engine.xpEarned} XP',
-                          semanticsLabel: '${_engine.xpEarned} XP earned',
+                          '+${_isAuditMode ? _auditCorrect * 10 * _runMultiplier : _engine.xpEarned} XP',
+                          semanticsLabel:
+                              '${_isAuditMode ? _auditCorrect * 10 * _runMultiplier : _engine.xpEarned} XP earned',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.end,
@@ -663,7 +900,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     ],
                   ),
                 ),
-                if (widget.isCaseRun)
+                if (_isCaseModeRun)
                   Padding(
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
@@ -677,11 +914,29 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     ),
                   ),
                 const SizedBox(height: AppSpacing.s24),
-                if (round != null && _engine.state == RunState.showing)
-                  _stimulusCard(round, round.stimuli[_stimulusIndex]),
-                if (round != null && _engine.state == RunState.question)
+                if (!_isAuditMode &&
+                    round != null &&
+                    _engine.state == RunState.showing)
+                  _stimulusCard(round.stimuli[_stimulusIndex],
+                      depth: round.depth),
+                if (_isAuditMode &&
+                    (_auditPhase == _AuditPhase.showingBefore ||
+                        _auditPhase == _AuditPhase.showingAfter))
+                  _stimulusCard(_auditStimulus, depth: _auditRoundIndex + 1),
+                if (!_isAuditMode &&
+                    round != null &&
+                    _engine.state == RunState.question)
                   _QuestionPrompt(round: round),
-                if (round != null && _engine.state == RunState.feedback)
+                if (_isAuditMode &&
+                    (_auditPhase == _AuditPhase.question ||
+                        _auditPhase == _AuditPhase.feedback))
+                  _AuditPrompt(
+                    round: _auditRound!,
+                    reveal: _auditPhase == _AuditPhase.feedback,
+                  ),
+                if (!_isAuditMode &&
+                    round != null &&
+                    _engine.state == RunState.feedback)
                   AnimatedBuilder(
                     animation: _pulseController,
                     builder: (context, child) {
@@ -692,8 +947,22 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                         child: child,
                       );
                     },
-                    child: StimulusCard(
-                        stimulus: round.stimuli[_stimulusIndex]),
+                    child: _stimulusCard(round.stimuli[_stimulusIndex],
+                        depth: round.depth),
+                  ),
+                if (_isAuditMode && _auditPhase == _AuditPhase.feedback)
+                  AnimatedBuilder(
+                    animation: _pulseController,
+                    builder: (context, child) {
+                      final pulse =
+                          math.sin(_pulseController.value * math.pi);
+                      return Transform.scale(
+                        scale: 1 + 0.06 * pulse,
+                        child: child,
+                      );
+                    },
+                    child: _stimulusCard(_auditStimulus,
+                        depth: _auditRoundIndex + 1),
                   ),
                 const SizedBox(height: AppSpacing.s24),
                 // Timer caption (visual only; the engine owns timing).
@@ -713,6 +982,20 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                           color: heat == 0 ? null : heatColor,
                         ),
                   ),
+                if (_isAuditMode)
+                  Text(
+                    [
+                      switch (_auditPhase) {
+                        _AuditPhase.showingBefore => 'MEMORIZE',
+                        _AuditPhase.showingAfter => 'COMPARE',
+                        _AuditPhase.question => 'ANSWER',
+                        _AuditPhase.feedback =>
+                          _auditOutcomeCorrect ? 'CORRECT' : 'MISSED',
+                      },
+                      if (_auditStreak > 0) 'STREAK ×$_auditStreak',
+                    ].join(' · '),
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                 if (_decoyCue != null)
                   Text(
                     _decoyCue!,
@@ -724,7 +1007,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                     ),
                   ),
                 const SizedBox(height: AppSpacing.s16),
-                if (round != null &&
+                if (!_isAuditMode &&
+                    round != null &&
                     (_engine.state == RunState.question ||
                         _engine.state == RunState.feedback))
                   Padding(
@@ -736,6 +1020,20 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                       enabled: _engine.state == RunState.question,
                       bufferTaps: _engine.state == RunState.feedback,
                       onPick: _handlePick,
+                    ),
+                  ),
+                if (_isAuditMode &&
+                    (_auditPhase == _AuditPhase.question ||
+                        _auditPhase == _AuditPhase.feedback))
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
+                    child: _AuditChoiceGrid(
+                      round: _auditRound!,
+                      selectedIndex: _auditSelectedIndex,
+                      enabled: _auditPhase == _AuditPhase.question,
+                      revealed: _auditPhase == _AuditPhase.feedback,
+                      onPick: _handleAuditPick,
                     ),
                   ),
                 const SizedBox(height: AppSpacing.s24),
@@ -914,6 +1212,123 @@ class _ChoiceGrid extends StatelessWidget {
                     ),
                   ),
           ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Phase 4 (Audit/Delta): "WHAT CHANGED?" prompt. In feedback it
+/// reveals the changed attribute and its before/after values.
+class _AuditPrompt extends StatelessWidget {
+  final AuditDeltaRound round;
+  final bool reveal;
+
+  const _AuditPrompt({required this.round, this.reveal = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.s16),
+      child: Column(
+        children: [
+          Text(
+            'WHAT CHANGED?',
+            textAlign: TextAlign.center,
+            semanticsLabel: 'What changed between the two cards?',
+            style: Theme.of(context).textTheme.headlineLarge,
+          ),
+          if (reveal) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Text(
+              '${auditAttributeLabel(round.changedAttribute)}: '
+              '${round.beforeValue} → ${round.afterValue}',
+              textAlign: TextAlign.center,
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+              style: TextStyle(
+                color: AppColors.gold,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.2,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Audit/Delta answer grid: one button per attribute. Mirrors
+/// _ChoiceGrid's feedback colouring and semantics wording.
+class _AuditChoiceGrid extends StatelessWidget {
+  final AuditDeltaRound round;
+  final int? selectedIndex;
+  final bool enabled;
+  final bool revealed;
+  final void Function(Attribute) onPick;
+
+  const _AuditChoiceGrid({
+    required this.round,
+    required this.selectedIndex,
+    required this.enabled,
+    required this.revealed,
+    required this.onPick,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: AppSpacing.s8,
+        crossAxisSpacing: AppSpacing.s8,
+        childAspectRatio: 1.4,
+      ),
+      itemCount: Attribute.values.length,
+      itemBuilder: (context, index) {
+        final attribute = Attribute.values[index];
+        final isSelected = selectedIndex == index;
+        final showCorrect = revealed && attribute == round.changedAttribute;
+        final showWrong = revealed && isSelected && !showCorrect;
+        return Semantics(
+          container: true,
+          button: true,
+          enabled: enabled,
+          selected: isSelected,
+          label: auditChoiceSemanticsLabel(attribute,
+              showCorrect: showCorrect, showWrong: showWrong),
+          onTap: enabled ? () => onPick(attribute) : null,
+          // ExcludeSemantics keeps the choice label exact (the Text
+          // below would otherwise merge into it); gestures still
+          // hit the InkWell.
+          child: ExcludeSemantics(
+            child: InkWell(
+            onTap: enabled ? () => onPick(attribute) : null,
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: showCorrect
+                    ? AppColors.green.withValues(alpha: 0.25)
+                    : (showWrong
+                        ? AppColors.crimson.withValues(alpha: 0.25)
+                        : AppColors.surface),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                auditAttributeLabel(attribute),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textScaler: MediaQuery.textScalerOf(context)
+                    .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            ),
           ),
         );
       },
