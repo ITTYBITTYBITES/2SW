@@ -118,7 +118,7 @@ Future<T?> withAdLoadingIndicator<T>(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const CircularProgressIndicator(color: AppColors.gold),
+              CircularProgressIndicator(color: AppColors.gold),
               const SizedBox(height: AppSpacing.s16),
               const Text('Loading ad…'),
               const SizedBox(height: AppSpacing.s16),
