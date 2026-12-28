@@ -1302,7 +1302,12 @@ class _AuditChoiceGrid extends StatelessWidget {
           selected: isSelected,
           label: auditChoiceSemanticsLabel(attribute,
               showCorrect: showCorrect, showWrong: showWrong),
-          child: InkWell(
+          onTap: enabled ? () => onPick(attribute) : null,
+          // ExcludeSemantics keeps the choice label exact (the Text
+          // below would otherwise merge into it); gestures still
+          // hit the InkWell.
+          child: ExcludeSemantics(
+            child: InkWell(
             onTap: enabled ? () => onPick(attribute) : null,
             child: Container(
               alignment: Alignment.center,
@@ -1322,6 +1327,7 @@ class _AuditChoiceGrid extends StatelessWidget {
                     .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
+            ),
             ),
           ),
         );

@@ -66,7 +66,7 @@ Future<void> _pumpAuditRun(
   required int seed,
   required int rounds,
 }) async {
-  await tester.binding.setSurfaceSize(const Size(420, 900));
+  await tester.binding.setSurfaceSize(const Size(800, 900));
   addTearDown(() async {
     await tester.binding.setSurfaceSize(null);
   });
@@ -74,7 +74,7 @@ Future<void> _pumpAuditRun(
     MaterialApp(
       home: Scaffold(
         body: SizedBox(
-          width: 420,
+          width: 800,
           height: 900,
           child: RunScreen(
             controller: controller,

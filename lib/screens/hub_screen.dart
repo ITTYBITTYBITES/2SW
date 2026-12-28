@@ -546,7 +546,11 @@ class _CaseModeChip extends StatelessWidget {
       button: true,
       selected: selected,
       label: '${mode.label} mode',
-      child: InkWell(
+      onTap: onTap,
+      // ExcludeSemantics keeps the chip label exact (the Text below
+      // would otherwise merge into it); gestures still hit the InkWell.
+      child: ExcludeSemantics(
+        child: InkWell(
         key: ValueKey('case-mode-${mode.id}'),
         borderRadius: BorderRadius.circular(999),
         onTap: onTap,
@@ -578,6 +582,7 @@ class _CaseModeChip extends StatelessWidget {
               color: selected ? AppColors.volt : AppColors.textSecondary,
             ),
           ),
+        ),
         ),
       ),
     );
