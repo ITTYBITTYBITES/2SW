@@ -70,7 +70,7 @@ class StimulusChannelConfig {
   /// environment reads are not const-evaluable in constructor
   /// initializers on this SDK (analyzer: invalid_constant, for both
   /// bool.fromEnvironment and String.fromEnvironment comparisons).
-  factory StimulusChannelConfig.production() => StimulusChannelConfig(
+  factory StimulusChannelConfig.production() => const StimulusChannelConfig(
         borderChannelEnabled:
             bool.fromEnvironment('STIMULUS_BORDER_CHANNEL'),
         polarityChannelEnabled:

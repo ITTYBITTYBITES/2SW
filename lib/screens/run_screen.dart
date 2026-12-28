@@ -920,11 +920,3 @@ class _ChoiceGrid extends StatelessWidget {
     );
   }
 }
-                ),
-          ),
-          ),
-        );
-      },
-    );
-  }
-}
