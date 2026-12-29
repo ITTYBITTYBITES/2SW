@@ -16,7 +16,9 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "com.ittybittybites.the2secondwitness"
     compileSdk = flutter.compileSdkVersion
-    buildToolsVersion = "34.0.0"
+    // No buildToolsVersion pin: let AGP pick the build-tools that match
+    // compileSdk. Pinning 34.0.0 against a newer compileSdk is at best
+    // ignored and at worst a "build tools version mismatch" failure.
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

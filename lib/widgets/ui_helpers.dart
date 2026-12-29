@@ -57,6 +57,18 @@ class _BannerPlaceholderState extends State<BannerPlaceholder> {
   }
 
   @override
+  void didUpdateWidget(covariant BannerPlaceholder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Going ad-free mid-session (purchase or season pass): drop the
+    // loaded banner instead of keeping a hidden ad alive until unmount.
+    if (!oldWidget.isAdFree && widget.isAdFree) {
+      _bannerAd?.dispose();
+      _bannerAd = null;
+      _isLoaded = false;
+    }
+  }
+
+  @override
   void dispose() {
     _bannerAd?.dispose();
     super.dispose();
@@ -211,3 +223,59 @@ class MonogramTile extends StatelessWidget {
     );
   }
 }
+
+/// Small outlined scope tag: one glance tells the player whether a
+/// surface is cosmetic/lore (`COSMETIC`, `LORE`, `LOCKED`) or a live
+/// state (`EQUIPPED`, `OWNED`). Presentation only — never game state.
+class ScopeTag extends StatelessWidget {
+  final String label;
+  final Color color;
+  final IconData? icon;
+
+  /// Optional leading glyph widget (e.g. `StarBeanIcon`) for currency
+  /// or object tags where an [IconData] would be wrong.
+  final Widget? leading;
+
+  const ScopeTag(
+    this.label, {
+    super.key,
+    required this.color,
+    this.icon,
+    this.leading,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontSize: 9,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 0.8,
+      color: color,
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color, width: 1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: 3),
+          ],
+          if (icon != null) ...[
+            Icon(icon, size: 10, color: color),
+            const SizedBox(width: 3),
+          ],
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared confirmation copy for Restore Purchases (settings sheet and
+/// Rig row) so the two call sites cannot drift.
+const String kPurchasesRestoredMessage = 'Purchases restored.';

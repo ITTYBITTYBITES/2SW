@@ -1,13 +1,19 @@
-// Clear conflicting ANDROID_PREFS_ROOT environment variable to prevent AGP 8.7.0 AndroidLocationsBuildService crash
-try {
-    val env = System.getenv()
-    val field = env.javaClass.getDeclaredField("m")
-    field.isAccessible = true
-    @Suppress("UNCHECKED_CAST")
-    val map = field.get(env) as MutableMap<String, String>
-    map.remove("ANDROID_PREFS_ROOT")
-} catch (e: Exception) {
-    // ignore if reflection fails on some JVMs
+// ANDROID_PREFS_ROOT workaround (retired).
+//
+// Android Studio used to export ANDROID_PREFS_ROOT and AGP 8.7.x resolved
+// AndroidLocationsBuildService from it, crashing the build when the IDE and
+// the command line disagreed about the SDK path. The old fix mutated the
+// process environment through reflection onto System.getenv()'s internal map,
+// which is unsupported, silently fails on JDK 17+ (strong encapsulation) and
+// hid the real error when it did. AGP 8.9.1 resolves the SDK from
+// local.properties / ANDROID_HOME instead, so the hack is gone: if a build
+// ever fails inside AndroidLocationsBuildService, unset ANDROID_PREFS_ROOT in
+// the shell that launches Gradle rather than patching it at runtime.
+if (System.getenv("ANDROID_PREFS_ROOT") != null) {
+    println(
+        "WARNING: ANDROID_PREFS_ROOT is set (${System.getenv("ANDROID_PREFS_ROOT")}); " +
+            "AGP < 8.9 could mislocate the Android SDK. Safe to ignore if the build succeeds.",
+    )
 }
 
 pluginManagement {

@@ -52,6 +52,33 @@ class AdMobGateway implements AdGateway {
     await preloadRewarded();
   }
 
+  /// Release every held ad and cancel both retry timers. Called from
+  /// `AppController.dispose()` (app shutdown / test teardown) — the
+  /// gateway is otherwise app-lifetime, mirroring the audio and billing
+  /// gateway disposal paths. Safe to call twice.
+  Future<void> dispose() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _rewardedRetryTimer?.cancel();
+    _rewardedRetryTimer = null;
+    _loadInFlight = false;
+    _rewardedLoadInFlight = false;
+    _preloaded = false;
+    _rewardedPreloaded = false;
+
+    final interstitial = _interstitialAd;
+    _interstitialAd = null;
+    if (interstitial != null) {
+      await interstitial.dispose();
+    }
+
+    final rewarded = _rewardedAd;
+    _rewardedAd = null;
+    if (rewarded != null) {
+      await rewarded.dispose();
+    }
+  }
+
   @override
   Future<void> preloadInterstitial() async {
     _retryTimer?.cancel();

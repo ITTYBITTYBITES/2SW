@@ -1,5 +1,7 @@
 # Paste under `flutter:` in pubspec.yaml. Mirrors the asset list in the
 # actual pubspec.yaml (kept in sync): branding icon + audio ARE bundled.
+# No recursive `assets/audio/` entry on purpose — it would bundle the
+# reference .wav files and CC0_SOURCES.md; the 6 cues are listed by name.
 # Deliberately NOT listed: art_reference/ (full-res optics, stimulus
 # sheets), svg/, tools/, contact_sheet.png, unused SFX files and
 # assets/audio/sfx/CC0_SOURCES.md (only the 6 used cues are declared).
@@ -12,7 +14,6 @@ assets:
   - assets/seals/
   - assets/modals/
   - assets/swatches/
-  - assets/audio/
   - assets/audio/bgm/
   - assets/audio/sfx/click.ogg
   - assets/audio/sfx/correct.ogg

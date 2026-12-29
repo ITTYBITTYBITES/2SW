@@ -5,7 +5,7 @@
 // Covers: all five CaseModes selectable (short chip labels keep
 // the single-row selector phone-width safe), Stroop conflict
 // rounds scoring correct ink calls through the shared Reward
-// Briefcase debrief (BEAN DELTA burst bonus), Dead Drop sequence
+// Briefcase debrief (Star Beans burst bonus), Dead Drop sequence
 // recall feeding dossier log progression, selector activation
 // from the Hub, and clean rendering at 360–412dp with 1.6× text
 // scaling (widgets clamp internally to 1.15×).
@@ -270,7 +270,7 @@ void main() {
       expect(modeNotifier.value, CaseMode.stroopGauntlet);
       expect(
         tester.widget<Text>(find.text('STROOP')).style?.color,
-        AppColors.volt,
+        AppColors.cyan,
       );
 
       await tester.ensureVisible(find.text('ENTER THE TUNNEL  ▶'));
@@ -291,7 +291,7 @@ void main() {
   });
 
   group('Stroop Gauntlet rounds', () {
-    testWidgets('ink calls score and route to BEAN DELTA debrief',
+    testWidgets('ink calls score and route to the Star Beans debrief',
         (tester) async {
       final controller = _testController();
       // 490 XP + one correct call (+10) crosses the 500 XP WITNESS
@@ -357,8 +357,8 @@ void main() {
 
       await tester.tap(find.text('BACK TO TUNNEL'));
       await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('BEAN DELTA'), findsOneWidget);
-      expect(find.textContaining('+15 STAR BEANS'), findsOneWidget);
+      expect(find.text('STAR BEANS'), findsOneWidget);
+      expect(find.text('+15 Star Beans'), findsOneWidget);
       expect(find.byType(StarBeanIcon), findsWidgets);
 
       await _drain(tester);

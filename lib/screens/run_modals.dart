@@ -83,6 +83,12 @@ Future<DebriefAction> showDebrief(
   /// ONE actionable callout from the just-finished run (fastest split /
   /// most-missed attribute), tracked locally by RunScreen.
   String? callout,
+
+  /// Mode framing for the finished run (e.g. "AUDIT Δ"), shown with a
+  /// single crisp line before the next-action buttons so the debrief
+  /// reads as mode-aware without replacing the shared shell.
+  String? modeLabel,
+  String? modeFraming,
 }) async {
   final offer = rewardedOffer(
     surface: RewardedSurface.doubleXp,
@@ -93,6 +99,8 @@ Future<DebriefAction> showDebrief(
   // F8: final alias so the null check below promotes cleanly
   // (removes the unnecessary non-null assertion diagnostic).
   final calloutText = callout;
+  final modeLabelText = modeLabel;
+  final modeFramingText = modeFraming;
   final action = await showDialog<DebriefAction>(
     context: context,
     barrierDismissible: false,
@@ -122,6 +130,53 @@ Future<DebriefAction> showDebrief(
                 color: AppColors.gold,
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+          if (modeFramingText != null) ...[
+            const SizedBox(height: AppSpacing.s12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s8,
+                vertical: AppSpacing.s8,
+              ),
+              decoration: BoxDecoration(
+                color: AppColors.canvas,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (modeLabelText != null)
+                    Text(
+                      modeLabelText,
+                      key: const ValueKey('debrief-mode-label'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelLarge
+                          ?.copyWith(color: AppColors.volt),
+                    ),
+                  if (modeLabelText != null)
+                    const SizedBox(height: AppSpacing.s4),
+                  Text(
+                    modeFramingText,
+                    key: const ValueKey('debrief-mode-framing'),
+                    textScaler: MediaQuery.textScalerOf(context)
+                        .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 12,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

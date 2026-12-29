@@ -127,6 +127,17 @@ earlier drafts — the single canonical name is **Dust**).
   Dust cannot be converted to Coins. Two ledgers, no exchange rate,
   no third currency.
 
+> **Shipped naming (Phase 2/3):** "Coins" in this doc is the design name
+> for what ships as **Star Beans** (`+15 Star Beans`, `NEW BALANCE` in
+> the briefcase; `STAR BEANS: N · DUST: N` in the Rig). The Rig names a
+> currency on every row it sells: gear and coin-shop outfits in Star
+> Beans, forge rolls in Dust, optic unlocks in XP — see
+> `01_SCREENS_AND_MODALS.md` §9. Outfit chips read
+> `NAME · RARITY · EQUIPPED|OWNED|<cost> STAR BEANS|PACK DROP ONLY`, and
+> gear cards are tagged `COSMETIC` (their perk text is flavour, never a
+> stat modifier). Internal identifiers (`coins`, `coinsEarned`,
+> `coinShop`, `coinCost`) are load-bearing and are not renamed.
+
 ## 7. Fairness rules (locked)
 
 - No operative, outfit, frame, optic, Coins, Dust, pack, or trial changes

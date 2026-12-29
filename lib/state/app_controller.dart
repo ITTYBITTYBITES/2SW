@@ -298,8 +298,18 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
+  /// Persist + notify. A failed write (disk full, revoked storage,
+  /// transient platform error) is logged instead of escaping as an
+  /// unhandled async error: every caller fires this unawaited or
+  /// without a try/catch, and a save failure must never take the UI
+  /// down mid-flow. The in-memory state is already authoritative for
+  /// the session.
   Future<void> _save() async {
-    await _storage?.write(gameStateKey, _state.encode());
+    try {
+      await _storage?.write(gameStateKey, _state.encode());
+    } catch (e, st) {
+      debugPrint('[Save] state write failed: $e\n$st');
+    }
     notifyListeners();
   }
 
@@ -364,6 +374,10 @@ class AppController extends ChangeNotifier {
     final bg = billingGateway;
     if (bg is live_billing.PlayBillingGateway) {
       unawaited(bg.dispose());
+    }
+    final ads = adGateway;
+    if (ads is live_ads.AdMobGateway) {
+      unawaited(ads.dispose());
     }
     super.dispose();
   }
@@ -653,6 +667,9 @@ class AppController extends ChangeNotifier {
       // punchcard completion bonus (if the 5th stamp landed this run).
       // `coinsGranted` alone under-reported by the pack/punchcard coins.
       coinsEarned: _state.coins - coinsBeforeRun,
+      // Updated total so the briefcase can read "+X Star Beans ·
+      // balance Y" instead of an internal delta.
+      beanBalanceAfter: _state.coins,
       setName: packedOp?.name,
       setCompletionAfter: setCompletionAfter,
       nextUnlockHint: nextGearUnlock != null
@@ -835,6 +852,7 @@ class AppController extends ChangeNotifier {
       categoryLabel: 'DAILY PACK',
       pack: pack,
       coinsEarned: pack.coinsGained,
+      beanBalanceAfter: _state.coins,
       setName: op?.name,
       setCompletionAfter:
       RosterCatalog.starter.setCompletion(_state, pack.outfit.operativeId),

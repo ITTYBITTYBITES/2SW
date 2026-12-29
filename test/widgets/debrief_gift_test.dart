@@ -81,6 +81,6 @@ void main() {
     expect(find.text('Punchcard complete — +200 star beans!'), findsOneWidget);
 
     await tester.pumpAndSettle();
-    expect(find.text('+200 STAR BEANS'), findsOneWidget);
+    expect(find.text('+200 Star Beans'), findsOneWidget);
   });
 }
