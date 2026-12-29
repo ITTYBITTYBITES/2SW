@@ -19,6 +19,16 @@ the specs, and this file disagree, the code (then this repo's
 verification commands) wins — and the drift should be fixed in the
 same PR.
 
+## Bonus: `slingshot/` (standalone browser game)
+
+`slingshot/` holds **Slingshot Solar**, a separate HTML5 canvas arcade game
+that has nothing to do with the Flutter app: no build step, no dependencies,
+no web scaffold for the Dart project. Pull the sling, ricochet for combos,
+clear 12 levels and then the endless waves. Serve the folder with any static
+server (`python3 -m http.server 8000 --directory slingshot`) or open
+`slingshot/index.html` directly. Details, controls and scoring are in
+`slingshot/README.md`.
+
 ## Current state (main through PR #8 / Phase 4c, plus the Phase 1–3 polish pass)
 
 - **Seamless BGM (PR #2):** one loaded track loops natively

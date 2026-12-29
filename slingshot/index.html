@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#04050c" />
+<meta name="description" content="Slingshot Solar — a neon slingshot arcade game. Drag to aim, ricochet for combos, clear 12 hand-built levels and endless waves." />
+<title>Slingshot Solar</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070b1b'/%3E%3Cpath d='M20 50V30l8-12 8 12v20' fill='none' stroke='%2357e8ff' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='34' cy='26' r='6' fill='%23050710' stroke='%239df3ff' stroke-width='3'/%3E%3C/svg%3E" />
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #04050c;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #game {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    cursor: crosshair;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <canvas id="game" role="application" aria-label="Slingshot Solar game"></canvas>
+  <p class="sr">Slingshot Solar. Drag with mouse or finger to pull the sling and release to fire. Arrow keys aim, space fires, P pauses, R retries.</p>
+  <script src="game.js"></script>
+</body>
+</html>
