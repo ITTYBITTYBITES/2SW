@@ -108,7 +108,7 @@ void main() {
 
     await tester.tap(find.text('CLAIM'));
     await tester.pumpAndSettle();
-    expect(find.text('+200 STAR BEANS'), findsOneWidget);
+    expect(find.text('+200 Star Beans'), findsOneWidget);
   });
 
   testWidgets('grantTrialMessage surfaces punchcard coins', (tester) async {

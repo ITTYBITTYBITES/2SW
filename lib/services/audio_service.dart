@@ -427,30 +427,37 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     String trackPath,
     double effectiveVol,
   ) async {
-    // Idempotent: re-asserting the release mode is not a teardown.
-    await player.setReleaseMode(ReleaseMode.loop);
-    await player.setVolume(0.0);
-    final ok = await _playAssetBytes(
-      player,
-      trackPath,
-      0.0,
-      channel: 'BGM',
-      supportsDuration: true,
-    );
-    if (!ok) {
-      _isPlayingBgm = false;
-      _loadedBgmTrack = null;
-      debugPrint(
-        '[AudioGateway BGM] Aborted fade-in for $trackPath (decode/play failed; no 440Hz fallback)',
+    // Fire-and-forget from startBgm/crossfade: an audio plugin exception
+    // must degrade to silence, not surface as an unhandled async error.
+    try {
+      // Idempotent: re-asserting the release mode is not a teardown.
+      await player.setReleaseMode(ReleaseMode.loop);
+      await player.setVolume(0.0);
+      final ok = await _playAssetBytes(
+        player,
+        trackPath,
+        0.0,
+        channel: 'BGM',
+        supportsDuration: true,
       );
-      return;
+      if (!ok) {
+        _isPlayingBgm = false;
+        _loadedBgmTrack = null;
+        debugPrint(
+          '[AudioGateway BGM] Aborted fade-in for $trackPath (decode/play failed; no 440Hz fallback)',
+        );
+        return;
+      }
+      _loadedBgmTrack = trackPath;
+      if (!_isPlayingBgm || _disposed) {
+        await player.pause();
+        return;
+      }
+      _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
+    } catch (e, st) {
+      _isPlayingBgm = false;
+      debugPrint('[AudioGateway BGM] Start failed for $trackPath: $e\n$st');
     }
-    _loadedBgmTrack = trackPath;
-    if (!_isPlayingBgm || _disposed) {
-      await player.pause();
-      return;
-    }
-    _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
   }
 
   /// Resume the already-loaded looping source with the brief 120ms
@@ -459,13 +466,21 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     AudioPlayer player,
     double effectiveVol,
   ) async {
-    await player.setReleaseMode(ReleaseMode.loop);
-    await player.resume();
-    if (!_isPlayingBgm || _disposed) {
-      await player.pause();
-      return;
+    // Fire-and-forget from resumeBgm: swallowing a resume failure leaves
+    // BGM silent, which is the same outcome as a failed resume that
+    // reached the unhandled-error handler — minus the zone error.
+    try {
+      await player.setReleaseMode(ReleaseMode.loop);
+      await player.resume();
+      if (!_isPlayingBgm || _disposed) {
+        await player.pause();
+        return;
+      }
+      _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
+    } catch (e, st) {
+      _isPlayingBgm = false;
+      debugPrint('[AudioGateway BGM] Resume failed: $e\n$st');
     }
-    _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
   }
 
   /// Shared short transition fade for start/resume/stop. Deliberately

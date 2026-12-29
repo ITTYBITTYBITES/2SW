@@ -65,6 +65,14 @@ Reduced-motion: if the OS requests reduced motion, speed lines and
 shake are disabled; rings still draw statically. No flashing sequences
 at any depth. Web and Android use the identical painter.
 
+Layering: `TunnelBackground` paints inside its own `RepaintBoundary`
+(`isComplex: true`, `willChange: true`) and merges its two controllers
+once in `initState`. It is the only surface in the app that re-records
+every frame, so the boundary keeps the HUD / briefing / answer grid out
+of the 60fps repaint. Its tickers obey `TickerMode`: the Navigator mutes
+the route under an opaque `RunScreen`, and `MainShell` mutes the
+off-screen Hub tab explicitly (see §13).
+
 ## 3. Module layout & Completed Code Base
 
 ```
@@ -127,7 +135,7 @@ so they resolve under the Web `base-href`. Skip entries with
 - [x] **UI & Lenses**: TunnelPainter fake-3D warp tunnel, StimulusCard, GiftSheet, HubScreen, RunScreen, DossierScreen, RigScreen, and modals.
 - [x] **Billing Adapter (`lib/services/billing_service.dart`)**: Play Billing implementation for `remove_ads` (`remove-ads-default`, one-time, USD 3.99 base), `season_pass` (`quarterly`, auto-renewing P3M, USD 2.99 base), and `directors_access` (`directors-access-default`, one-time, USD 14.99 base) with dynamic runtime pricing (no hardcoded store prices) and `directors_access` supersession.
 - [x] **Ad Service (`lib/services/ad_service.dart`)**: AdMob integration with UMP consent, debug test IDs, release production IDs (`ca-app-pub-1566091161594729~3477752177`, banner `ca-app-pub-1566091161594729/8898589492`, rewarded `ca-app-pub-1566091161594729/8515446112`, interstitial `ca-app-pub-1566091161594729/4946532197`), and idle-hub-only banners.
-- [x] **Telemetry & Crashlytics (`lib/services/`)**: Typed event logging in `telemetry_service.dart` and error boundary in `crashlytics_service.dart`.
+- [x] **Crashlytics (`lib/services/crashlytics_service.dart`)**: Error boundary initialised in `main()`. `telemetry_service.dart` was **removed as dead code** in the Phase 4c audit (never imported; README already declared telemetry deferred) — the typed event log was never wired, so this line no longer lists it.
 - [x] **Centralized Config (`lib/core/app_config.dart`)**: Single source of truth for AdMob, Firebase, and Play Games slots with `String.fromEnvironment` overrides.
 - [x] **Play Games Gateway (`lib/services/leaderboard_service.dart`)**: Android-only `PlayGamesLeaderboardGateway` (`PlayGamesGateway`) adapter stub, no-op on Web.
 
@@ -287,3 +295,91 @@ so they resolve under the Web `base-href`. Skip entries with
 - **Deferred post-v1:** `TelemetryService` wiring,
   `firebase_analytics`, and `flutter_localizations` are deliberately
   not added in PR #5.
+
+## 12. Phase 1–3 UI polish (branch `arena/8454b862-2sw`)
+
+Canonical detail lives in `docs/DRIFT_AUDIT.md` ("Phase 1", "Phase 2",
+"Phase 3", "Naming drift", "Toolchain drift"); this is the architecture
+summary.
+
+- **Run screen (`lib/screens/run_screen.dart`)**: `_PausableWait`
+  replaces every `Future.delayed` in the phase flows. Waits register in
+  `_activeWaits`; `_pauseRunTimers()` / `_resumeRunTimers()` freeze and
+  continue them (elapsed time is banked, so a paused window never costs
+  a heart), and `_cancelRunTimers()` drops them for good on exit or in
+  `dispose`. `_onExit` → `_exitToHub` is the single exit path shared
+  with `PopScope` (Android Back): it bumps `_runToken`, cancels timers,
+  clears `_exitConfirming` / buffered input / banners, banks the run
+  without UI, and pops exactly once. Layering is `TunnelBackground` →
+  `_RadarMask` → opaque `_AnswerDeck`, so the ripple never reaches the
+  cards. HUD helpers `_hudPrimaryLine` / `_hudScoreLine` keep depth,
+  mode, hearts and XP on one row with clamped text scaling.
+- **Hub (`lib/screens/hub_screen.dart`, `lib/data/case_mode.dart`)**:
+  `CaseMode` gained `readout`, `debriefFraming` and `family`; the
+  selector renders short labels + a single readout line, and
+  `caseModeAccent(mode)` tints the row and the readout dot. Nothing is
+  hidden: all five modes stay selectable.
+- **Briefcase/debrief (`lib/widgets/gift_sheet.dart`,
+  `lib/screens/run_modals.dart`)**: `GiftSheetData.beanBalanceAfter`
+  carries the post-run total so the sheet can show `+X Star Beans` and
+  `NEW BALANCE`; both surfaces append a mode-framing block from
+  `CaseMode.debriefFraming`.
+- **Dossier/Rig (`lib/screens/dossier_screen.dart`,
+  `lib/screens/rig_screen.dart`)**: Phase 3 hierarchy and scope tags as
+  described in `docs/01` §8–§9 and `docs/DRIFT_AUDIT.md`. New shared
+  widgets: `ScopeTag` (outlined status tag) and
+  `kPurchasesRestoredMessage` in `lib/widgets/ui_helpers.dart`.
+- **Tests**: `test/widgets/` is 70 cases across 15 files
+  (`run_exit_pause_test`, `hub_mode_framing_test`,
+  `dossier_rig_scope_test`, `tunnel_background_layer_test`,
+  `run_lifecycle_pause_test` are new on this branch).
+- **Android toolchain:** AGP 8.9.1 (Kotlin 2.1.0) is declared in
+  `android/settings.gradle.kts`; AGP 8.9 requires Gradle 8.11.1, so the
+  wrapper was bumped from `gradle-8.9-bin.zip` to
+  `gradle-8.11.1-all.zip`. Validate with a real `assembleDebug` before
+  release (nothing Android-side was built in this pass).
+- **Not verified in the analysis sandbox**: it has no Flutter/Dart SDK
+  (`flutter` / `dart` not found), so `flutter analyze lib`,
+  `dart analyze test`, `dart run test/run_tests.dart` and
+  `flutter test test/widgets` must be run where the SDK exists (CI).
+
+## 13. Performance & memory hygiene pass (branch `arena/8454b862-2sw`)
+
+Full findings, including the items deliberately left alone, live in
+`docs/DRIFT_AUDIT.md` ("Performance & memory hygiene audit"). Summary:
+
+- **Repaint isolation:** `TunnelBackground` now paints behind a
+  `RepaintBoundary` with `isComplex` / `willChange` set, and its merged
+  repaint listenable is created once in `initState` instead of per
+  `build`.
+- **Off-screen tabs:** `MainShell` wraps each `IndexedStack` child in
+  `TickerMode`. All tabs stay mounted by design; muting the tickers of
+  the ones that are not selected is what lets the app go idle on the
+  Dossier/Rig tabs instead of scheduling a frame every 16ms for the
+  Hub's tunnel. (The Navigator already mutes the Hub's route while an
+  opaque `RunScreen` covers it.)
+- **Error containment:** `AppController._save()` and
+  `LiveAudioGateway._startBgmInternal` / `_resumeBgmInternal` now catch
+  and log instead of throwing into the zone — all three are
+  `unawaited` fire-and-forget calls, and the storage/file adapter in
+  `lib/core/` is intentionally unguarded.
+- **Ad teardown:** `AdMobGateway.dispose()` releases both held ads and
+  cancels both retry timers; `AppController.dispose()` calls it for the
+  live gateway, alongside the existing audio and billing disposal.
+- **Run lifecycle:** `_RunScreenState` registers an `AppLifecycleListener`
+  (disposed with the screen). Leaving the foreground freezes every phase
+  wait (`_pauseRunTimers()`), returning continues them, and the away
+  window is discounted from `_questionShownAt` / `_bufferedAt`.
+  Backgrounding can no longer time the answer window out; `_runToken` is
+  captured at freeze time so a round that was overtaken while the app was
+  away is never resumed. Covered by `run_lifecycle_pause_test`.
+- **Android build hygiene:** manifest `INTERNET` + `AD_ID`, no
+  `buildToolsVersion` pin, no hardcoded `org.gradle.java.home`,
+  `-Xmx2G` daemon heap, no `System.getenv()` reflection in
+  `settings.gradle.kts`, `android/build/` untracked. Unbuilt here — run
+  `flutter build apk --debug` on JDK 17 before release.
+- **Crashlytics:** dependencies and init code are in place but
+  `google-services.json` and the `google-services` Gradle plugin are
+  missing, so `Firebase.initializeApp()` throws into the existing
+  `try/catch` and the error boundary is never installed (no crash
+  reporting in release). See `docs/DRIFT_AUDIT.md`.

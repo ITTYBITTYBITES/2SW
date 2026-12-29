@@ -1,4 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required by AdMob (and by any network-backed feature) from API 28+
+         onwards: without it every ad request fails with a network error.
+         Flutter's template does not add it to the main manifest. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- AdMob advertising ID: declared explicitly for targetSdk 33+. The
+         play-services-ads library merges the same permission, so this is
+         documentation rather than a functional addition. -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID"/>
     <application
         android:label="The 2-Second Witness"
         android:name="${applicationName}"

@@ -39,6 +39,11 @@ app.*.symbols
 # Obfuscation related
 app.*.map.json
 
+# Gradle build output under android/ (reports, intermediates). The repo
+# redirects the Gradle build dir to ../../build, but AGP still writes a few
+# report files here; they are generated artifacts, never source.
+/android/build/
+
 # Android Studio will place build artifacts here
 /android/app/debug
 /android/app/profile

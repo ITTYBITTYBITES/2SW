@@ -91,18 +91,33 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // IndexedStack keeps every tab mounted, so off-screen tabs would
+      // otherwise keep their tickers running (the Hub's repeating tunnel
+      // animation is the only one). TickerMode per child mutes the
+      // tickers of tabs that are not on screen: no frames are scheduled
+      // while a static tab is shown, and the tunnel resumes mid-cycle
+      // (its offset is wall-clock based) when the Hub returns.
       body: IndexedStack(
         index: _index,
         children: [
-          HubScreen(
-            controller: widget.controller,
-            onStartRun: _startRun,
-            caseMode: _caseMode,
-            onCaseModeChanged: (mode) => setState(() => _caseMode = mode),
-            onOpenRig: () => setState(() => _index = 2),
+          TickerMode(
+            enabled: _index == 0,
+            child: HubScreen(
+              controller: widget.controller,
+              onStartRun: _startRun,
+              caseMode: _caseMode,
+              onCaseModeChanged: (mode) => setState(() => _caseMode = mode),
+              onOpenRig: () => setState(() => _index = 2),
+            ),
           ),
-          DossierScreen(controller: widget.controller),
-          RigScreen(controller: widget.controller),
+          TickerMode(
+            enabled: _index == 1,
+            child: DossierScreen(controller: widget.controller),
+          ),
+          TickerMode(
+            enabled: _index == 2,
+            child: RigScreen(controller: widget.controller),
+          ),
         ],
       ),
       // No extra SafeArea here: Scaffold/NavigationBar already apply
@@ -119,8 +134,10 @@ class _MainShellState extends State<MainShell> {
                     icon: Icon(Icons.hub), label: 'HUB'),
                 NavigationDestination(
                     icon: Icon(Icons.folder_open), label: 'DOSSIER'),
+                // Tune icon, not the settings gear: RIG is the loadout
+                // shop, and the gear glyph already means Settings.
                 NavigationDestination(
-                    icon: Icon(Icons.settings), label: 'RIG'),
+                    icon: Icon(Icons.tune), label: 'RIG'),
               ],
             ),
           ],

@@ -25,6 +25,80 @@ import '../widgets/stimulus_card.dart';
 import '../widgets/tunnel_painter.dart';
 import 'run_modals.dart';
 
+/// A cancellable, pause-aware delay for ONE run phase.
+///
+/// Round pacing lives in awaited delays (memorize, answer window,
+/// feedback, recall); a plain [Future.delayed] keeps running when a
+/// modal opens on top of the run, which is how a heart could be lost
+/// behind the exit-confirmation dialog. Every phase delay goes
+/// through this helper instead, so the exit flow can freeze the round
+/// the instant the modal opens and resume the exact remaining time
+/// when the player decides to stay (no penalty for the paused window).
+///
+/// [cancel] stops the pending timer and deliberately never completes
+/// the future: a cancelled phase belongs to a dying round, so its
+/// continuation must not run at all.
+class _PausableWait {
+  _PausableWait(this.duration);
+
+  final Duration duration;
+  final Completer<void> _completer = Completer<void>();
+  Duration _elapsed = Duration.zero;
+  Stopwatch? _stopwatch;
+  Timer? _timer;
+  bool _finished = false;
+  bool _cancelled = false;
+
+  Future<void> get future => _completer.future;
+
+  bool get isDone => _finished || _cancelled;
+
+  /// Begin timing (or continue from the accumulated elapsed time).
+  void start() {
+    if (isDone || _timer != null) return;
+    final remaining = duration - _elapsed;
+    _stopwatch = Stopwatch()..start();
+    _timer = Timer(remaining.isNegative ? Duration.zero : remaining, _complete);
+  }
+
+  void _complete() {
+    if (isDone) return;
+    _finished = true;
+    _timer = null;
+    _stopwatch?.stop();
+    if (!_completer.isCompleted) _completer.complete();
+  }
+
+  /// Freeze the phase: the pending timer is dropped and the elapsed
+  /// portion is remembered for [resume].
+  void pause() {
+    final timer = _timer;
+    if (isDone || timer == null) return;
+    timer.cancel();
+    _timer = null;
+    final watch = _stopwatch;
+    if (watch != null) {
+      watch.stop();
+      _elapsed += watch.elapsed;
+    }
+  }
+
+  /// Continue from the remaining time (never past [duration]).
+  void resume() {
+    if (isDone || _timer != null) return;
+    start();
+  }
+
+  /// Drop the wait entirely; the awaiting continuation never resumes.
+  void cancel() {
+    if (isDone) return;
+    _cancelled = true;
+    _timer?.cancel();
+    _timer = null;
+    _stopwatch?.stop();
+  }
+}
+
 /// Audit/Delta presentation phases (UI-layer only; see _playAuditRound).
 enum _AuditPhase { showingBefore, showingAfter, question, feedback }
 
@@ -62,6 +136,11 @@ class RunScreen extends StatefulWidget {
   final int? deadDropRandomSeed;
   final int deadDropRoundCount;
 
+  /// Standard / Daily engine runs only: seed for the round generator
+  /// (tests pin it for deterministic rounds; null = device-random).
+  /// UI-layer modes use their own seed parameters above.
+  final int? runRandomSeed;
+
   /// Phase 3 flagged presentation channels (border-state frame +
   /// hollow/filled polarity). Null means the production flags
   /// (off by default), so existing runs render the legacy card;
@@ -79,6 +158,7 @@ class RunScreen extends StatefulWidget {
     this.stroopRoundCount = 10,
     this.deadDropRandomSeed,
     this.deadDropRoundCount = 10,
+    this.runRandomSeed,
     this.stimulusChannels,
   });
 
@@ -96,6 +176,36 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   int _runToken = 0;
   int? _selectedChoice;
   bool _finishing = false;
+
+  // --- Run-flow pause / exit (Phase 1 freeze fix) ---
+  /// Every in-flight phase delay of the current round (memorize, answer
+  /// window, feedback, recall). Paused as a set when the exit
+  /// confirmation modal opens.
+  final Set<_PausableWait> _activeWaits = {};
+  bool _timersPaused = false;
+
+  // --- OS lifecycle freeze (P1: backgrounding must not cost a heart) ---
+  /// True while the OS has the app out of the foreground. Deliberately a
+  /// separate flag from [_timersPaused] so the exit modal and the OS can
+  /// never un-freeze each other's round: each owner resumes only what it
+  /// paused (see [_resumeAfterLifecyclePause]).
+  bool _lifecyclePaused = false;
+  /// When the freeze started, so the away window can be discounted from
+  /// response-time stats and the input-buffer window on return.
+  DateTime? _lifecyclePausedAt;
+  /// [_runToken] captured at freeze time. Anything that advanced the run
+  /// while we were away bumped the token; a mismatch means the round the
+  /// freeze belonged to is gone and must not be resumed.
+  int _lifecycleToken = 0;
+
+  /// Registered in [initState], disposed with the screen. `AppLifecycleListener`
+  /// rather than a raw `WidgetsBindingObserver`: it owns the observer
+  /// registration itself, so there is nothing to leak.
+  late final AppLifecycleListener _lifecycleListener;
+
+  /// True once the player confirmed exit: every late callback from the
+  /// dying round is ignored and the screen pops exactly once.
+  bool _exited = false;
 
   // --- Game-feel animations (visual only; engine timing untouched) ---
   /// 55ms scale-pulse on correct taps (spec: 40–60ms shutter snap).
@@ -170,7 +280,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   static const Duration _stroopAnswerWindow = Duration(seconds: 3);
 
   /// Star Bean burst: +5 per correct ink call, banked through
-  /// AppController.finishRun's bonusCoins (GiftSheet BEAN DELTA).
+  /// AppController.finishRun's bonusCoins (GiftSheet Star Beans).
   int get _stroopBonusBeans => _stroopCorrect * 5;
 
   // --- Dead Drop session (UI-layer; core engine untouched) ---
@@ -226,6 +336,17 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      // Any state that is not the foreground freezes the round; whatever
+      // order the platform reports them in, the guard makes repeats a
+      // no-op (see _pauseForLifecycle).
+      onInactive: _pauseForLifecycle,
+      onHide: _pauseForLifecycle,
+      onPause: _pauseForLifecycle,
+      onDetach: _pauseForLifecycle,
+      onRestart: _resumeAfterLifecyclePause,
+      onResume: _resumeAfterLifecyclePause,
+    );
     _pulseController = AnimationController(
       duration: const Duration(milliseconds: 55),
       vsync: this,
@@ -238,6 +359,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     final config = widget.controller.runConfig(isCaseRun: _isCaseModeRun);
     _runMultiplier = config.multiplier;
     _engine = RunEngine(
+      rng: widget.runRandomSeed == null
+          ? null
+          : math.Random(widget.runRandomSeed),
       startingShields: config.shields,
       xpMultiplier: config.multiplier,
       rankSpeedOffset: config.speedOffset,
@@ -263,12 +387,98 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _lifecycleListener.dispose();
     _runToken++;
+    _cancelRunTimers();
     _bannerTimer?.cancel();
     _pulseController.dispose();
     _shakeController.dispose();
     widget.controller.audioGateway.stopGameplayBgm();
     super.dispose();
+  }
+
+  /// Pause-aware replacement for `Future.delayed` in every phase flow.
+  /// Registered so the exit modal can freeze (or drop) it.
+  Future<void> _wait(Duration duration) {
+    final wait = _PausableWait(duration);
+    _activeWaits.add(wait);
+    wait.future.whenComplete(() => _activeWaits.remove(wait));
+    wait.start();
+    if (_timersPaused) wait.pause();
+    return wait.future;
+  }
+
+  /// Freeze every pending round timer (called the moment the exit
+  /// confirmation modal opens, so no heart can be lost behind it).
+  void _pauseRunTimers() {
+    if (_timersPaused) return;
+    _timersPaused = true;
+    for (final wait in List<_PausableWait>.of(_activeWaits)) {
+      wait.pause();
+    }
+  }
+
+  /// Resume the frozen timers with their remaining time: the paused
+  /// window never counts against the player.
+  void _resumeRunTimers() {
+    if (!_timersPaused) return;
+    _timersPaused = false;
+    for (final wait in List<_PausableWait>.of(_activeWaits)) {
+      wait.resume();
+    }
+  }
+
+  /// Drop every pending round timer for good (exit / dispose).
+  void _cancelRunTimers() {
+    _timersPaused = false;
+    for (final wait in List<_PausableWait>.of(_activeWaits)) {
+      wait.cancel();
+    }
+    _activeWaits.clear();
+  }
+
+  // --- OS lifecycle: freeze the round, never the score ---------------
+  /// Freeze every phase wait (memorize, answer window, feedback, recall)
+  /// the moment the app leaves the foreground. Without this the answer
+  /// window kept counting down behind the notification shade or the app
+  /// switcher and a heart was gone on return, through no fault of the
+  /// player. No [_runToken] bump here: cancelling the waits outright
+  /// would abandon the live round's continuation chain and leave the
+  /// screen stuck on a phase that never advances.
+  void _pauseForLifecycle() {
+    if (_lifecyclePaused || _exited || _finishing) return;
+    _lifecyclePaused = true;
+    _lifecyclePausedAt = DateTime.now();
+    _lifecycleToken = _runToken;
+    _pauseRunTimers();
+    debugPrint('[RunScreen] lifecycle freeze (timers paused)');
+  }
+
+  /// Un-freeze on return, provided nothing overtook the round while the
+  /// app was away and the exit modal is not the current owner of the
+  /// freeze (its dismiss path resumes the round itself).
+  void _resumeAfterLifecyclePause() {
+    if (!_lifecyclePaused) return;
+    _lifecyclePaused = false;
+    final pausedAt = _lifecyclePausedAt;
+    _lifecyclePausedAt = null;
+    if (pausedAt != null) {
+      // The away window is not thinking time: shift the anchors so it is
+      // never billed as a slow response or burned through the 4s input
+      // buffer.
+      final away = DateTime.now().difference(pausedAt);
+      final shownAt = _questionShownAt;
+      if (shownAt != null) _questionShownAt = shownAt.add(away);
+      final bufferedAt = _bufferedAt;
+      if (bufferedAt != null) _bufferedAt = bufferedAt.add(away);
+    }
+    if (_exited || _finishing || _exitConfirming) return;
+    if (_lifecycleToken != _runToken) {
+      debugPrint('[RunScreen] lifecycle resume skipped (run moved on)');
+      return;
+    }
+    _resumeRunTimers();
+    debugPrint('[RunScreen] lifecycle resume (timers unpaused)');
   }
 
   static const List<int> _shiftTiers = [10, 15, 20, 30, 40, 50];
@@ -329,11 +539,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     for (var i = 0; i < round.stimuli.length; i++) {
       if (token != _runToken || !mounted) return;
       setState(() => _stimulusIndex = i);
-      await Future<void>.delayed(
+      await _wait(
           Duration(milliseconds: (round.memorizeSeconds * 1000).round()));
       if (token != _runToken || !mounted) return;
       if (i < round.stimuli.length - 1) {
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+        await _wait(const Duration(milliseconds: 180));
       }
     }
     if (token != _runToken || !mounted) return;
@@ -355,7 +565,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       return;
     }
     // Answer window: timeout counts as wrong.
-    await Future<void>.delayed(
+    await _wait(
         Duration(milliseconds: (round.answerWindowSeconds * 1000).round()));
     if (token != _runToken || !mounted) return;
     if (_engine.state == RunState.question) {
@@ -377,17 +587,17 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _auditPhase = _AuditPhase.showingBefore;
       _tunnelState = TunnelState.memorize;
     });
-    await Future<void>.delayed(_auditExposure);
+    await _wait(_auditExposure);
     if (token != _runToken || !mounted) return;
     setState(() => _auditPhase = _AuditPhase.showingAfter);
-    await Future<void>.delayed(_auditExposure);
+    await _wait(_auditExposure);
     if (token != _runToken || !mounted) return;
     _questionShownAt = DateTime.now();
     setState(() {
       _auditPhase = _AuditPhase.question;
       _tunnelState = TunnelState.question;
     });
-    await Future<void>.delayed(_auditAnswerWindow);
+    await _wait(_auditAnswerWindow);
     if (token != _runToken || !mounted) return;
     if (_auditPhase == _AuditPhase.question) {
       await _onAuditAnswer(null); // timeout counts as a miss
@@ -395,6 +605,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleAuditPick(Attribute attribute) {
+    if (_exitConfirming || _exited) return;
     if (_auditPhase == _AuditPhase.question) {
       _onAuditAnswer(attribute);
     }
@@ -464,7 +675,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     } else {
       _shakeController.forward(from: 0);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 650));
+    await _wait(const Duration(milliseconds: 650));
     if (!mounted) return;
     if (_auditRoundIndex + 1 >= _auditTotal) {
       await _finishRun();
@@ -509,7 +720,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _stroopPhase = _StroopPhase.question;
       _tunnelState = TunnelState.question;
     });
-    await Future<void>.delayed(_stroopAnswerWindow);
+    await _wait(_stroopAnswerWindow);
     if (token != _runToken || !mounted) return;
     if (_stroopPhase == _StroopPhase.question) {
       await _onStroopAnswer(null); // timeout counts as a miss
@@ -517,6 +728,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleStroopPick(StimulusColor color) {
+    if (_exitConfirming || _exited) return;
     if (_stroopPhase == _StroopPhase.question) {
       _onStroopAnswer(color);
     }
@@ -584,7 +796,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     } else {
       _shakeController.forward(from: 0);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 650));
+    await _wait(const Duration(milliseconds: 650));
     if (!mounted) return;
     if (_stroopRoundIndex + 1 >= _stroopTotal) {
       await _finishRun();
@@ -644,14 +856,14 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _deadDropPhase = _DeadDropPhase.showing;
       _tunnelState = TunnelState.memorize;
     });
-    await Future<void>.delayed(const Duration(milliseconds: 350));
+    await _wait(const Duration(milliseconds: 350));
     for (var i = 0; i < _deadDropSequence.length; i++) {
       if (token != _runToken || !mounted) return;
       setState(() => _deadDropFlashIndex = _deadDropSequence[i]);
-      await Future<void>.delayed(_deadDropFlashStep);
+      await _wait(_deadDropFlashStep);
       if (token != _runToken || !mounted) return;
       setState(() => _deadDropFlashIndex = null);
-      await Future<void>.delayed(_deadDropFlashGap);
+      await _wait(_deadDropFlashGap);
     }
     if (token != _runToken || !mounted) return;
     _questionShownAt = DateTime.now();
@@ -659,7 +871,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _deadDropPhase = _DeadDropPhase.recall;
       _tunnelState = TunnelState.question;
     });
-    await Future<void>.delayed(_deadDropRecallWindow);
+    await _wait(_deadDropRecallWindow);
     if (token != _runToken || !mounted) return;
     if (_deadDropPhase == _DeadDropPhase.recall) {
       // Recall window expired: the sequence counts as missed.
@@ -668,6 +880,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleDeadDropPad(int index) {
+    if (_exitConfirming || _exited) return;
     if (_deadDropPhase != _DeadDropPhase.recall) return;
     // Invalidate the pending recall-timeout continuation.
     _runToken++;
@@ -747,7 +960,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     } else {
       _shakeController.forward(from: 0);
     }
-    await Future<void>.delayed(_deadDropFeedback);
+    await _wait(_deadDropFeedback);
     if (!mounted) return;
     if (_deadDropRoundIndex + 1 >= _deadDropTotal) {
       await _finishRun();
@@ -807,7 +1020,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _onAnswer(int choiceIndex, {bool fromBuffer = false}) async {
-    if (_engine.state != RunState.question) return;
+    if (_engine.state != RunState.question || _exited) return;
+    final token = _runToken;
     final isTimeout = choiceIndex < 0;
     final answerRound = _engine.currentRound;
     final shownAt = _questionShownAt;
@@ -871,8 +1085,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       }
     }
     // 650 ms feedback, then advance / breach / over.
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    if (!mounted) return;
+    await _wait(const Duration(milliseconds: 650));
+    if (token != _runToken || !mounted || _exited) return;
     final next = _engine.advanceAfterFeedback();
     if (!mounted) return;
     if (next != null) {
@@ -924,6 +1138,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       runMultiplier: _runMultiplier,
       isCaseRun: _isCaseModeRun,
       callout: _runCallout(),
+      modeLabel: _effectiveMode.label,
+      modeFraming: _effectiveMode.debriefFraming,
     );
     if (!mounted) return;
     // Post-dismiss interstitial gate hook (docs/01 §7). NoOp in Phase 2.
@@ -938,6 +1154,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         gift,
         onEquip: widget.controller.equipOutfit,
         onOpenRig: () => openRigRequested = true,
+        modeLabel: _effectiveMode.label,
+        modeFraming: _effectiveMode.debriefFraming,
       );
       if (!mounted) return;
     }
@@ -963,6 +1181,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         _playDeadDropRound();
       } else {
         _engine = RunEngine(
+          rng: widget.runRandomSeed == null
+              ? null
+              : math.Random(widget.runRandomSeed),
           startingShields: config.shields,
           xpMultiplier: config.multiplier,
           rankSpeedOffset: config.speedOffset,
@@ -999,37 +1220,104 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
+  /// True while a confirmation/result modal owns the screen: taps are
+  /// ignored and the round clock is frozen.
   bool _exitConfirming = false;
 
   Future<void> _onExit() async {
-    if (_finishing || _exitConfirming) return;
+    if (_finishing || _exitConfirming || _exited) return;
     // UI-layer sessions (Audit/Delta, Stroop, Dead Drop) run with
     // the core engine idle: exit pops straight back to the Hub
     // without banking a debrief.
     if (_isUiLayerMode) {
-      _runToken++;
-      if (mounted) Navigator.of(context).pop(false);
+      _exitToHub(bankRun: false);
       return;
     }
     // Docs/01 §3: confirm before abandoning a progressed run that has
     // already lost shields.
-    if (_engine.depth > 1 && _engine.shieldsLost > 0) {
+    final needsConfirm = _engine.depth > 1 && _engine.shieldsLost > 0;
+    if (needsConfirm) {
       _exitConfirming = true;
+      // Freeze the round the moment the modal opens: the memorize /
+      // answer-window / feedback timers stop, so no heart can be lost
+      // behind the dialog. The rebuild keeps the run frame in sync
+      // while the modal is on screen.
+      _pauseRunTimers();
+      setState(() {});
       final confirmed = await showExitConfirmDialog(
         context,
         depth: _engine.depth,
         shieldsLost: _engine.shieldsLost,
       );
+      if (!mounted) return;
       _exitConfirming = false;
-      if (!confirmed || !mounted) return;
+      if (!confirmed) {
+        // STAY: continue exactly where the round was paused (the time
+        // spent in the dialog never counts against the player).
+        _resumeRunTimers();
+        setState(() {});
+        return;
+      }
+      // ABANDON: one deterministic pop back to the Hub — no debrief or
+      // gift sheet stacked on top of it.
+      _exitToHub(bankRun: true);
+      return;
     }
+    // Un-progressed exit (no shields lost yet): keep the existing
+    // banked-debrief flow, but drop the dying round's timers first.
     _runToken++;
+    _cancelRunTimers();
     if (_engine.state != RunState.idle && _engine.state != RunState.over) {
       _engine.exitRun();
       _finishRun();
     } else if (mounted) {
       Navigator.of(context).pop(false);
     }
+  }
+
+  /// Deterministic exit used by ABANDON RUN and the Android system
+  /// Back gesture: cancel every pending run timer, invalidate late
+  /// callbacks from the dying round, clear all input/modal blockers,
+  /// optionally bank the run silently, then pop exactly once.
+  void _exitToHub({required bool bankRun}) {
+    if (_exited) return;
+    _exited = true;
+    _runToken++; // late callbacks from the dying round die here
+    _cancelRunTimers();
+    _exitConfirming = false;
+    _finishing = true; // nothing else may start a round now
+    _bufferedChoice = null;
+    _bufferedAt = null;
+    _bannerTimer?.cancel();
+    _bannerText = null;
+    if (bankRun) {
+      // Stats still bank (the dialog says so) — just without a debrief
+      // modal between the player and the Hub.
+      _bankAbandonedRun();
+    }
+    widget.controller.audioGateway.stopGameplayBgm();
+    if (!mounted) return;
+    Navigator.of(context).pop(false);
+  }
+
+  /// Bank an abandoned run with no UI at all. Failures are logged, never
+  /// surfaced: the single deterministic pop must not depend on a save.
+  void _bankAbandonedRun() {
+    final RunResult result;
+    try {
+      _engine.exitRun();
+      result = _engine.result();
+    } catch (e) {
+      debugPrint('[Exit] run banking skipped: $e');
+      return;
+    }
+    unawaited(() async {
+      try {
+        await widget.controller.finishRun(result);
+      } catch (e) {
+        debugPrint('[Exit] run banking failed: $e');
+      }
+    }());
   }
 
   void _resetRunTracking() {
@@ -1095,6 +1383,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// Grid taps: answer immediately in the question phase; queue
   /// (buffer) taps landing in the feedback/transition window.
   void _handlePick(int index) {
+    if (_exitConfirming || _exited) return;
     if (_engine.state == RunState.question) {
       _onAnswer(index);
     } else if (_engine.state == RunState.feedback) {
@@ -1134,6 +1423,66 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     );
   }
 
+  /// HUD centre line: depth + district for engine runs, MODE · ROUND
+  /// for the UI-layer sessions.
+  String _hudPrimaryLine(int depth) {
+    if (_isAuditMode) {
+      return 'AUDIT Δ · ROUND ${_auditRoundIndex + 1}/$_auditTotal';
+    }
+    if (_isStroopMode) {
+      return 'STROOP · ROUND ${_stroopRoundIndex + 1}/$_stroopTotal';
+    }
+    if (_isDeadDropMode) {
+      return 'DEAD DROP · ROUND ${_deadDropRoundIndex + 1}/$_deadDropTotal';
+    }
+    return 'DEPTH $depth · ${districtForDepth(depth)}';
+  }
+
+  String _hudPrimarySemantics(int depth) {
+    if (_isAuditMode) {
+      return 'Audit delta round ${_auditRoundIndex + 1} of $_auditTotal';
+    }
+    if (_isStroopMode) {
+      return 'Stroop round ${_stroopRoundIndex + 1} of $_stroopTotal';
+    }
+    if (_isDeadDropMode) {
+      return 'Dead drop round ${_deadDropRoundIndex + 1} of $_deadDropTotal';
+    }
+    return 'Depth $depth, ${districtForDepth(depth)}';
+  }
+
+  /// HUD score line: hearts for engine runs, ✓ correct/total for the
+  /// UI-layer sessions.
+  String get _hudScoreLine {
+    if (_isAuditMode) return '✓ $_auditCorrect/$_auditTotal';
+    if (_isStroopMode) return '✓ $_stroopCorrect/$_stroopTotal';
+    if (_isDeadDropMode) return '✓ $_deadDropCompleted/$_deadDropTotal';
+    final lost =
+        math.max(0, _engine.startingShields - _engine.shields);
+    return List.generate(_engine.shields, (_) => '♥').join(' ') +
+        List.generate(lost, (_) => '♡').join(' ');
+  }
+
+  String get _hudScoreSemantics {
+    if (_isAuditMode) {
+      return '$_auditCorrect correct of $_auditTotal rounds';
+    }
+    if (_isStroopMode) {
+      return '$_stroopCorrect correct of $_stroopTotal rounds';
+    }
+    if (_isDeadDropMode) {
+      return '$_deadDropCompleted sequences of $_deadDropTotal rounds';
+    }
+    return 'Shields remaining: ${_engine.shields}';
+  }
+
+  int get _xpThisRun {
+    if (_isAuditMode) return _auditCorrect * 10 * _runMultiplier;
+    if (_isStroopMode) return _stroopCorrect * 10 * _runMultiplier;
+    if (_isDeadDropMode) return _deadDropCompleted * 10 * _runMultiplier;
+    return _engine.xpEarned;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = opticById(widget.controller.effectiveThemeId);
@@ -1145,7 +1494,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     // PB / Case chase marker: within 3 depth below the target.
     final bestDepth = widget.controller.state.bestDepth;
     final caseTarget = _caseDepthTarget;
-    final nearBest = bestDepth > 0 && depth >= bestDepth - 3 && depth < bestDepth;
+    final nearBest =
+        bestDepth > 0 && depth >= bestDepth - 3 && depth < bestDepth;
     final nearCase =
         caseTarget != null && depth >= caseTarget - 3 && depth < caseTarget;
     final chaseMarker = [
@@ -1156,458 +1506,502 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !_finishing) {
-          _onExit();
-        }
+        // Android system Back takes the exact same (single, guarded)
+        // path as ← EXIT.
+        if (didPop) return;
+        _onExit();
       },
       child: Scaffold(
-      backgroundColor: AppColors.canvas,
-      body: Stack(
-        children: [
-          TunnelBackground(
-            state: _tunnelState,
-            speedFactor: speedFactor,
-            theme: theme,
-          ),
-          SafeArea(
-            // Scroll fallback for short/narrow screens: content can
-            // exceed the viewport height instead of overflowing.
-            child: AnimatedBuilder(
-              animation: _shakeController,
-              builder: (context, child) {
-                final t = _shakeController.value;
-                final dx = _shakeController.isAnimating
-                    ? 8 * math.sin(t * math.pi * 6) * (1 - t)
-                    : 0.0;
-                return Transform.translate(
-                  offset: Offset(dx, 0),
-                  child: child,
-                );
-              },
-              child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                child: ConstrainedBox(
-                  constraints:
-                      BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Column(
-              children: [
-                // HUD: EXIT · DEPTH · DISTRICT · SHIELDS · XP
-                // Streak heat: border glow escalates at streak 6/10/15+.
-                Container(
-                  margin: const EdgeInsets.fromLTRB(
-                      AppSpacing.s8, AppSpacing.s8, AppSpacing.s8, 0),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s16, vertical: AppSpacing.s8),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: heat == 0 ? AppColors.hairline : heatColor,
-                      width: heat == 0 ? 1 : 1.5,
-                    ),
-                    boxShadow: heat == 0
-                        ? null
-                        : [
-                            BoxShadow(
-                              color: heatColor.withValues(alpha: 0.45),
-                              blurRadius: 8.0 + heat * 4,
-                            ),
-                          ],
-                  ),
-                  child: Row(
-                    children: [
-                      TextButton(
-                        onPressed: _onExit,
-                        child: const Text('← EXIT', semanticsLabel: 'Exit run'),
-                      ),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Text(
-                              _isAuditMode
-                                  ? 'AUDIT Δ · ROUND ${_auditRoundIndex + 1}/$_auditTotal'
-                                  : _isStroopMode
-                                      ? 'STROOP · ROUND ${_stroopRoundIndex + 1}/$_stroopTotal'
-                                      : _isDeadDropMode
-                                          ? 'DEAD DROP · ROUND ${_deadDropRoundIndex + 1}/$_deadDropTotal'
-                                          : 'DEPTH $depth · ${districtForDepth(depth)}',
-                              semanticsLabel: _isAuditMode
-                                  ? 'Audit delta round ${_auditRoundIndex + 1} of $_auditTotal'
-                                  : _isStroopMode
-                                      ? 'Stroop round ${_stroopRoundIndex + 1} of $_stroopTotal'
-                                      : _isDeadDropMode
-                                          ? 'Dead drop round ${_deadDropRoundIndex + 1} of $_deadDropTotal'
-                                          : 'Depth $depth, ${districtForDepth(depth)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              // HUD numerals stay within bounds at
-                              // large system font scales.
-                              textScaler: MediaQuery.textScalerOf(context)
-                                  .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
-                              style: Theme.of(context).textTheme.labelLarge,
-                            ),
-                            if (_isAuditMode)
-                              Text(
-                                '✓ $_auditCorrect/$_auditTotal',
-                                semanticsLabel:
-                                    '$_auditCorrect correct of $_auditTotal rounds',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: MediaQuery.textScalerOf(context)
-                                    .clamp(
-                                        minScaleFactor: 0.85,
-                                        maxScaleFactor: 1.15),
-                                style: TextStyle(
-                                    color: AppColors.gold,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800),
-                              )
-                            else if (_isStroopMode)
-                              Text(
-                                '✓ $_stroopCorrect/$_stroopTotal',
-                                semanticsLabel:
-                                    '$_stroopCorrect correct of $_stroopTotal rounds',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: MediaQuery.textScalerOf(context)
-                                    .clamp(
-                                        minScaleFactor: 0.85,
-                                        maxScaleFactor: 1.15),
-                                style: TextStyle(
-                                    color: AppColors.gold,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800),
-                              )
-                            else if (_isDeadDropMode)
-                              Text(
-                                '✓ $_deadDropCompleted/$_deadDropTotal',
-                                semanticsLabel:
-                                    '$_deadDropCompleted sequences of $_deadDropTotal rounds',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: MediaQuery.textScalerOf(context)
-                                    .clamp(
-                                        minScaleFactor: 0.85,
-                                        maxScaleFactor: 1.15),
-                                style: TextStyle(
-                                    color: AppColors.gold,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800),
-                              )
-                            else
-                              Text(
-                                List.generate(_engine.shields, (_) => '♥')
-                                        .join(' ') +
-                                    List.generate(
-                                        (_engine.startingShields -
-                                            _engine.shields),
-                                        (_) => '♡').join(' '),
-                                semanticsLabel:
-                                    'Shields remaining: ${_engine.shields}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textScaler: MediaQuery.textScalerOf(context)
-                                    .clamp(
-                                        minScaleFactor: 0.85,
-                                        maxScaleFactor: 1.15),
-                                style: TextStyle(
-                                    color: AppColors.crimson, fontSize: 16),
-                              ),
-                            if (chaseMarker.isNotEmpty)
-                              Text(
-                                chaseMarker,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppColors.gold,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 1.2,
+        backgroundColor: AppColors.canvas,
+        body: Stack(
+          children: [
+            TunnelBackground(
+              state: _tunnelState,
+              speedFactor: speedFactor,
+              theme: theme,
+            ),
+            // Rings stay a stimulus-area radar: this mask fades the
+            // tunnel out before the answer deck so the concentric rings
+            // never run behind / through HEXAGON · SQUARE · CIRCLE · BAR.
+            const Positioned.fill(child: IgnorePointer(child: _RadarMask())),
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                // Top breathing room so the status bar never crowds
+                // the HUD/briefing card.
+                padding: const EdgeInsets.only(top: AppSpacing.s8),
+                child: AnimatedBuilder(
+                  animation: _shakeController,
+                  builder: (context, child) {
+                    final t = _shakeController.value;
+                    final dx = _shakeController.isAnimating
+                        ? 8 * math.sin(t * math.pi * 6) * (1 - t)
+                        : 0.0;
+                    return Transform.translate(
+                      offset: Offset(dx, 0),
+                      child: child,
+                    );
+                  },
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Vertical rhythm: the stimulus and the answer deck
+                      // share the leftover height so the play area reads
+                      // as one anchored block instead of floating above
+                      // a large empty bottom band. The deck height also
+                      // drives the answer-card aspect ratio (see
+                      // filledGridAspectRatio).
+                      final viewportHeight = constraints.maxHeight;
+                      final playGap =
+                          (viewportHeight * 0.04).clamp(8.0, 32.0).toDouble();
+                      final deckHeight =
+                          (viewportHeight * 0.40).clamp(180.0, 400.0).toDouble();
+                      final bottomGap =
+                          (viewportHeight * 0.06).clamp(12.0, 48.0).toDouble();
+                      return SingleChildScrollView(
+                        // Scroll fallback for short/narrow screens:
+                        // content can exceed the viewport instead of
+                        // overflowing.
+                        child: ConstrainedBox(
+                          constraints:
+                              BoxConstraints(minHeight: viewportHeight),
+                          child: Column(
+                            children: [
+                              // HUD: EXIT · depth/mode · score · XP
+                              // Streak heat: border glow escalates at
+                              // streak 6/10/15+.
+                              Container(
+                                margin: const EdgeInsets.fromLTRB(
+                                    AppSpacing.s8, AppSpacing.s8, AppSpacing.s8, 0),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: AppSpacing.s8,
+                                    vertical: AppSpacing.s4),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: heat == 0
+                                        ? AppColors.hairline
+                                        : heatColor,
+                                    width: heat == 0 ? 1 : 1.5,
+                                  ),
+                                  boxShadow: heat == 0
+                                      ? null
+                                      : [
+                                          BoxShadow(
+                                            color: heatColor.withValues(
+                                                alpha: 0.45),
+                                            blurRadius: 8.0 + heat * 4,
+                                          ),
+                                        ],
+                                ),
+                                child: Row(
+                                  children: [
+                                    TextButton(
+                                      onPressed: _onExit,
+                                      style: TextButton.styleFrom(
+                                        minimumSize: const Size(0, 28),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: AppSpacing.s8,
+                                            vertical: AppSpacing.s4),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                        foregroundColor:
+                                            AppColors.textPrimary,
+                                      ),
+                                      child: const Text(
+                                        '← EXIT',
+                                        semanticsLabel: 'Exit run',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.8,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: AppSpacing.s8),
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _hudPrimaryLine(depth),
+                                            semanticsLabel:
+                                                _hudPrimarySemantics(depth),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            textAlign: TextAlign.center,
+                                            // HUD numerals stay within
+                                            // bounds at large system
+                                            // font scales.
+                                            textScaler: MediaQuery
+                                                    .textScalerOf(context)
+                                                .clamp(
+                                                    minScaleFactor: 0.85,
+                                                    maxScaleFactor: 1.15),
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelLarge,
+                                          ),
+                                          const SizedBox(height: 2),
+                                          // Hearts / ✓ score: laid out at
+                                          // intrinsic size and scaled
+                                          // down, so they can never wrap
+                                          // onto a second line.
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              _hudScoreLine,
+                                              semanticsLabel:
+                                                  _hudScoreSemantics,
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              textScaler: MediaQuery
+                                                      .textScalerOf(context)
+                                                  .clamp(
+                                                      minScaleFactor: 0.85,
+                                                      maxScaleFactor: 1.15),
+                                              style: TextStyle(
+                                                color: _isUiLayerMode
+                                                    ? AppColors.gold
+                                                    : AppColors.crimson,
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          if (chaseMarker.isNotEmpty)
+                                            Text(
+                                              chaseMarker,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              textScaler: MediaQuery
+                                                      .textScalerOf(context)
+                                                  .clamp(
+                                                      minScaleFactor: 0.85,
+                                                      maxScaleFactor: 1.15),
+                                              style: TextStyle(
+                                                color: AppColors.gold,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: 1.2,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: AppSpacing.s8),
+                                    ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 92),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerRight,
+                                        child: Text(
+                                          '+$_xpThisRun XP',
+                                          semanticsLabel:
+                                              '$_xpThisRun XP earned',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          textScaler: MediaQuery
+                                                  .textScalerOf(context)
+                                              .clamp(
+                                                  minScaleFactor: 0.85,
+                                                  maxScaleFactor: 1.15),
+                                          style: TextStyle(
+                                            color: AppColors.gold,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                          ],
+                              if (_isCaseModeRun)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.s16),
+                                  child: Text(
+                                    // todaysCase.id already carries the
+                                    // "CASE #" prefix.
+                                    '${widget.controller.todaysCase.id} — '
+                                    '${widget.controller.todaysCase.title}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        Theme.of(context).textTheme.labelLarge,
+                                  ),
+                                ),
+                              SizedBox(height: playGap),
+                              if (!_isUiLayerMode &&
+                                  round != null &&
+                                  _engine.state == RunState.showing)
+                                _stimulusCard(round.stimuli[_stimulusIndex],
+                                    depth: round.depth),
+                              if (_isAuditMode &&
+                                  (_auditPhase == _AuditPhase.showingBefore ||
+                                      _auditPhase ==
+                                          _AuditPhase.showingAfter))
+                                _stimulusCard(_auditStimulus,
+                                    depth: _auditRoundIndex + 1),
+                              if (_isStroopMode &&
+                                  (_stroopPhase == _StroopPhase.question ||
+                                      _stroopPhase ==
+                                          _StroopPhase.feedback))
+                                _StroopCard(round: _stroopRound!),
+                              if (!_isUiLayerMode &&
+                                  round != null &&
+                                  _engine.state == RunState.question)
+                                _QuestionPrompt(round: round),
+                              if (_isAuditMode &&
+                                  (_auditPhase == _AuditPhase.question ||
+                                      _auditPhase == _AuditPhase.feedback))
+                                _AuditPrompt(
+                                  round: _auditRound!,
+                                  reveal:
+                                      _auditPhase == _AuditPhase.feedback,
+                                ),
+                              if (_isStroopMode &&
+                                  (_stroopPhase == _StroopPhase.question ||
+                                      _stroopPhase ==
+                                          _StroopPhase.feedback))
+                                _StroopPrompt(
+                                  round: _stroopRound!,
+                                  reveal:
+                                      _stroopPhase == _StroopPhase.feedback,
+                                ),
+                              if (_isDeadDropMode)
+                                _DeadDropPrompt(
+                                  phase: _deadDropPhase,
+                                  sequence: _deadDropSequence,
+                                  outcomeCorrect: _deadDropOutcomeCorrect,
+                                ),
+                              if (!_isUiLayerMode &&
+                                  round != null &&
+                                  _engine.state == RunState.feedback)
+                                AnimatedBuilder(
+                                  animation: _pulseController,
+                                  builder: (context, child) {
+                                    final pulse = math.sin(
+                                        _pulseController.value * math.pi);
+                                    return Transform.scale(
+                                      scale: 1 + 0.06 * pulse,
+                                      child: child,
+                                    );
+                                  },
+                                  child: _stimulusCard(
+                                      round.stimuli[_stimulusIndex],
+                                      depth: round.depth),
+                                ),
+                              if (_isAuditMode &&
+                                  _auditPhase == _AuditPhase.feedback)
+                                AnimatedBuilder(
+                                  animation: _pulseController,
+                                  builder: (context, child) {
+                                    final pulse = math.sin(
+                                        _pulseController.value * math.pi);
+                                    return Transform.scale(
+                                      scale: 1 + 0.06 * pulse,
+                                      child: child,
+                                    );
+                                  },
+                                  child: _stimulusCard(_auditStimulus,
+                                      depth: _auditRoundIndex + 1),
+                                ),
+                              SizedBox(height: playGap),
+                              // Timer caption (visual only; the round
+                              // timing itself is owned by this screen).
+                              if (round != null && !_isUiLayerMode)
+                                Text(
+                                  [
+                                    if (_engine.state == RunState.showing)
+                                      'MEMORIZE · ${round.memorizeSeconds.toStringAsFixed(2)}s'
+                                    else if (_bufferedChoice != null)
+                                      'ANSWER BUFFERED'
+                                    else
+                                      'ANSWER',
+                                    if (_engine.streak > 0)
+                                      'STREAK ×${_engine.streak}',
+                                    if (heat > 0) 'HEAT ${'▲' * heat}',
+                                  ].join(' · '),
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelLarge
+                                      ?.copyWith(
+                                        color:
+                                            heat == 0 ? null : heatColor,
+                                      ),
+                                ),
+                              if (_isAuditMode)
+                                Text(
+                                  [
+                                    switch (_auditPhase) {
+                                      _AuditPhase.showingBefore =>
+                                        'MEMORIZE',
+                                      _AuditPhase.showingAfter => 'COMPARE',
+                                      _AuditPhase.question => 'ANSWER',
+                                      _AuditPhase.feedback =>
+                                        _auditOutcomeCorrect
+                                            ? 'CORRECT'
+                                            : 'MISSED',
+                                    },
+                                    if (_auditStreak > 0)
+                                      'STREAK ×$_auditStreak',
+                                  ].join(' · '),
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      Theme.of(context).textTheme.labelLarge,
+                                ),
+                              if (_isStroopMode)
+                                Text(
+                                  [
+                                    switch (_stroopPhase) {
+                                      _StroopPhase.question => 'ANSWER',
+                                      _StroopPhase.feedback =>
+                                        _stroopOutcomeCorrect
+                                            ? 'CORRECT'
+                                            : 'MISSED',
+                                    },
+                                    if (_stroopStreak > 0)
+                                      'STREAK ×$_stroopStreak',
+                                    if (_stroopCorrect > 0)
+                                      '+$_stroopBonusBeans BEAN BONUS',
+                                  ].join(' · '),
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      Theme.of(context).textTheme.labelLarge,
+                                ),
+                              if (_isDeadDropMode)
+                                Text(
+                                  [
+                                    switch (_deadDropPhase) {
+                                      _DeadDropPhase.showing => 'MEMORIZE',
+                                      _DeadDropPhase.recall =>
+                                        'REPEAT $_deadDropProgress/${_deadDropSequence.length}',
+                                      _DeadDropPhase.feedback =>
+                                        _deadDropOutcomeCorrect
+                                            ? 'CORRECT'
+                                            : 'MISSED',
+                                    },
+                                    if (_deadDropStreak > 0)
+                                      'STREAK ×$_deadDropStreak',
+                                    if (_deadDropUnlockedLogs > 0)
+                                      'LOGS +$_deadDropUnlockedLogs',
+                                  ].join(' · '),
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      Theme.of(context).textTheme.labelLarge,
+                                ),
+                              if (_decoyCue != null)
+                                Text(
+                                  _decoyCue!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: AppColors.gold,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.4,
+                                  ),
+                                ),
+                              const SizedBox(height: AppSpacing.s12),
+                              // Answer deck: opaque, framed, and painted
+                              // ABOVE the tunnel mask so the radar rings
+                              // and card labels never overlap.
+                              if (!_isUiLayerMode &&
+                                  round != null &&
+                                  (_engine.state == RunState.question ||
+                                      _engine.state == RunState.feedback))
+                                _AnswerDeck(
+                                  child: _ChoiceGrid(
+                                    round: round,
+                                    selected: _selectedChoice,
+                                    enabled: _engine.state == RunState.question,
+                                    bufferTaps: _engine.state == RunState.feedback,
+                                    maxHeight: deckHeight,
+                                    onPick: _handlePick,
+                                  ),
+                                ),
+                              if (_isAuditMode &&
+                                  (_auditPhase == _AuditPhase.question ||
+                                      _auditPhase == _AuditPhase.feedback))
+                                _AnswerDeck(
+                                  child: _AuditChoiceGrid(
+                                    round: _auditRound!,
+                                    selectedIndex: _auditSelectedIndex,
+                                    enabled: _auditPhase == _AuditPhase.question,
+                                    revealed:
+                                        _auditPhase == _AuditPhase.feedback,
+                                    maxHeight: deckHeight,
+                                    onPick: _handleAuditPick,
+                                  ),
+                                ),
+                              if (_isStroopMode &&
+                                  (_stroopPhase == _StroopPhase.question ||
+                                      _stroopPhase == _StroopPhase.feedback))
+                                _AnswerDeck(
+                                  child: _StroopChoiceGrid(
+                                    round: _stroopRound!,
+                                    selected: _stroopSelected,
+                                    enabled: _stroopPhase == _StroopPhase.question,
+                                    revealed: _stroopPhase ==
+                                        _StroopPhase.feedback,
+                                    maxHeight: deckHeight,
+                                    onPick: _handleStroopPick,
+                                  ),
+                                ),
+                              if (_isDeadDropMode)
+                                _AnswerDeck(
+                                  child: _DeadDropPadGrid(
+                                    flashIndex: _deadDropFlashIndex,
+                                    recall: _deadDropPhase == _DeadDropPhase.recall,
+                                    maxHeight: deckHeight,
+                                    onPad: _handleDeadDropPad,
+                                  ),
+                                ),
+                              SizedBox(height: bottomGap),
+                            ],
+                          ),
                         ),
-                      ),
-                      Flexible(
-                        child: Text(
-                          '+${_isAuditMode
-                                ? _auditCorrect * 10 * _runMultiplier
-                                : _isStroopMode
-                                    ? _stroopCorrect * 10 * _runMultiplier
-                                    : _isDeadDropMode
-                                        ? _deadDropCompleted *
-                                            10 *
-                                            _runMultiplier
-                                        : _engine.xpEarned} XP',
-                          semanticsLabel:
-                              '${_isAuditMode
-                                ? _auditCorrect * 10 * _runMultiplier
-                                : _isStroopMode
-                                    ? _stroopCorrect * 10 * _runMultiplier
-                                    : _isDeadDropMode
-                                        ? _deadDropCompleted *
-                                            10 *
-                                            _runMultiplier
-                                        : _engine.xpEarned} XP earned',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          textScaler: MediaQuery.textScalerOf(context)
-                              .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
-                          style: TextStyle(
-                              color: AppColors.gold,
-                              fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ),
-                if (_isCaseModeRun)
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
-                    child: Text(
-                      // todaysCase.id already carries the "CASE #" prefix.
-                      '${widget.controller.todaysCase.id} — '
-                      '${widget.controller.todaysCase.title}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                  ),
-                const SizedBox(height: AppSpacing.s24),
-                if (!_isUiLayerMode &&
-                    round != null &&
-                    _engine.state == RunState.showing)
-                  _stimulusCard(round.stimuli[_stimulusIndex],
-                      depth: round.depth),
-                if (_isAuditMode &&
-                    (_auditPhase == _AuditPhase.showingBefore ||
-                        _auditPhase == _AuditPhase.showingAfter))
-                  _stimulusCard(_auditStimulus, depth: _auditRoundIndex + 1),
-                if (_isStroopMode &&
-                    (_stroopPhase == _StroopPhase.question ||
-                        _stroopPhase == _StroopPhase.feedback))
-                  _StroopCard(round: _stroopRound!),
-                if (!_isUiLayerMode &&
-                    round != null &&
-                    _engine.state == RunState.question)
-                  _QuestionPrompt(round: round),
-                if (_isAuditMode &&
-                    (_auditPhase == _AuditPhase.question ||
-                        _auditPhase == _AuditPhase.feedback))
-                  _AuditPrompt(
-                    round: _auditRound!,
-                    reveal: _auditPhase == _AuditPhase.feedback,
-                  ),
-                if (_isStroopMode &&
-                    (_stroopPhase == _StroopPhase.question ||
-                        _stroopPhase == _StroopPhase.feedback))
-                  _StroopPrompt(
-                    round: _stroopRound!,
-                    reveal: _stroopPhase == _StroopPhase.feedback,
-                  ),
-                if (_isDeadDropMode)
-                  _DeadDropPrompt(
-                    phase: _deadDropPhase,
-                    sequence: _deadDropSequence,
-                    outcomeCorrect: _deadDropOutcomeCorrect,
-                  ),
-                if (!_isUiLayerMode &&
-                    round != null &&
-                    _engine.state == RunState.feedback)
-                  AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (context, child) {
-                      final pulse =
-                          math.sin(_pulseController.value * math.pi);
-                      return Transform.scale(
-                        scale: 1 + 0.06 * pulse,
-                        child: child,
-                      );
-                    },
-                    child: _stimulusCard(round.stimuli[_stimulusIndex],
-                        depth: round.depth),
-                  ),
-                if (_isAuditMode && _auditPhase == _AuditPhase.feedback)
-                  AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (context, child) {
-                      final pulse =
-                          math.sin(_pulseController.value * math.pi);
-                      return Transform.scale(
-                        scale: 1 + 0.06 * pulse,
-                        child: child,
-                      );
-                    },
-                    child: _stimulusCard(_auditStimulus,
-                        depth: _auditRoundIndex + 1),
-                  ),
-                const SizedBox(height: AppSpacing.s24),
-                // Timer caption (visual only; the engine owns timing).
-                if (round != null)
-                  Text(
-                    [
-                      if (_engine.state == RunState.showing)
-                        'MEMORIZE · ${round.memorizeSeconds.toStringAsFixed(2)}s'
-                      else if (_bufferedChoice != null)
-                        'ANSWER BUFFERED'
-                      else
-                        'ANSWER',
-                      if (_engine.streak > 0) 'STREAK ×${_engine.streak}',
-                      if (heat > 0) 'HEAT ${'▲' * heat}',
-                    ].join(' · '),
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: heat == 0 ? null : heatColor,
-                        ),
-                  ),
-                if (_isAuditMode)
-                  Text(
-                    [
-                      switch (_auditPhase) {
-                        _AuditPhase.showingBefore => 'MEMORIZE',
-                        _AuditPhase.showingAfter => 'COMPARE',
-                        _AuditPhase.question => 'ANSWER',
-                        _AuditPhase.feedback =>
-                          _auditOutcomeCorrect ? 'CORRECT' : 'MISSED',
-                      },
-                      if (_auditStreak > 0) 'STREAK ×$_auditStreak',
-                    ].join(' · '),
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                if (_isStroopMode)
-                  Text(
-                    [
-                      switch (_stroopPhase) {
-                        _StroopPhase.question => 'ANSWER',
-                        _StroopPhase.feedback =>
-                          _stroopOutcomeCorrect ? 'CORRECT' : 'MISSED',
-                      },
-                      if (_stroopStreak > 0) 'STREAK ×$_stroopStreak',
-                      if (_stroopCorrect > 0)
-                        '+$_stroopBonusBeans BEAN BONUS',
-                    ].join(' · '),
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                if (_isDeadDropMode)
-                  Text(
-                    [
-                      switch (_deadDropPhase) {
-                        _DeadDropPhase.showing => 'MEMORIZE',
-                        _DeadDropPhase.recall =>
-                          'REPEAT $_deadDropProgress/${_deadDropSequence.length}',
-                        _DeadDropPhase.feedback =>
-                          _deadDropOutcomeCorrect ? 'CORRECT' : 'MISSED',
-                      },
-                      if (_deadDropStreak > 0) 'STREAK ×$_deadDropStreak',
-                      if (_deadDropUnlockedLogs > 0)
-                        'LOGS +$_deadDropUnlockedLogs',
-                    ].join(' · '),
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                if (_decoyCue != null)
-                  Text(
-                    _decoyCue!,
-                    style: TextStyle(
-                      color: AppColors.gold,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.4,
-                    ),
-                  ),
-                const SizedBox(height: AppSpacing.s16),
-                if (!_isUiLayerMode &&
-                    round != null &&
-                    (_engine.state == RunState.question ||
-                        _engine.state == RunState.feedback))
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
-                    child: _ChoiceGrid(
-                      round: round,
-                      selected: _selectedChoice,
-                      enabled: _engine.state == RunState.question,
-                      bufferTaps: _engine.state == RunState.feedback,
-                      onPick: _handlePick,
-                    ),
-                  ),
-                if (_isAuditMode &&
-                    (_auditPhase == _AuditPhase.question ||
-                        _auditPhase == _AuditPhase.feedback))
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
-                    child: _AuditChoiceGrid(
-                      round: _auditRound!,
-                      selectedIndex: _auditSelectedIndex,
-                      enabled: _auditPhase == _AuditPhase.question,
-                      revealed: _auditPhase == _AuditPhase.feedback,
-                      onPick: _handleAuditPick,
-                    ),
-                  ),
-                if (_isStroopMode &&
-                    (_stroopPhase == _StroopPhase.question ||
-                        _stroopPhase == _StroopPhase.feedback))
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
-                    child: _StroopChoiceGrid(
-                      round: _stroopRound!,
-                      selected: _stroopSelected,
-                      enabled: _stroopPhase == _StroopPhase.question,
-                      revealed: _stroopPhase == _StroopPhase.feedback,
-                      onPick: _handleStroopPick,
-                    ),
-                  ),
-                if (_isDeadDropMode)
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
-                    child: _DeadDropPadGrid(
-                      flashIndex: _deadDropFlashIndex,
-                      recall: _deadDropPhase == _DeadDropPhase.recall,
-                      onPad: _handleDeadDropPad,
-                    ),
-                  ),
-                const SizedBox(height: AppSpacing.s24),
-              ],
+              ),
             ),
-          ),
-        ),
-      ),
-    ),
-          ),
-          if (_bannerText != null)
-            Positioned(
-              top: 92,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s16,
-                        vertical: AppSpacing.s8),
-                    decoration: BoxDecoration(
-                      color: AppColors.canvas.withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: AppColors.volt, width: 1),
-                    ),
-                    child: Text(
-                      _bannerText!,
-                      style: TextStyle(
-                        color: AppColors.volt,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.6,
+            if (_bannerText != null)
+              Positioned(
+                top: 96,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s16,
+                          vertical: AppSpacing.s8),
+                      decoration: BoxDecoration(
+                        color: AppColors.canvas.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AppColors.volt, width: 1),
+                      ),
+                      child: Text(
+                        _bannerText!,
+                        style: TextStyle(
+                          color: AppColors.volt,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.6,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
@@ -1673,6 +2067,10 @@ class _ChoiceGrid extends StatelessWidget {
   /// When true (feedback window), taps are captured as buffered input
   /// by the parent instead of being dropped.
   final bool bufferTaps;
+
+  /// Vertical budget from the answer deck; cells stretch to fill it
+  /// (clamped) so the deck reads as anchored. Null = legacy ratio.
+  final double? maxHeight;
   final void Function(int) onPick;
 
   const _ChoiceGrid({
@@ -1680,11 +2078,17 @@ class _ChoiceGrid extends StatelessWidget {
     required this.selected,
     required this.enabled,
     this.bufferTaps = false,
+    this.maxHeight,
     required this.onPick,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildGrid(context, constraints.maxWidth),
+      );
+
+  Widget _buildGrid(BuildContext context, double availableWidth) {
     final columns = round.choices.length == 6 ? 3 : 2;
     return GridView.builder(
       shrinkWrap: true,
@@ -1693,7 +2097,15 @@ class _ChoiceGrid extends StatelessWidget {
         crossAxisCount: columns,
         mainAxisSpacing: AppSpacing.s8,
         crossAxisSpacing: AppSpacing.s8,
-        childAspectRatio: 1.6,
+        childAspectRatio: filledGridAspectRatio(
+          itemCount: round.choices.length,
+          columns: columns,
+          width: availableWidth,
+          maxHeight: maxHeight,
+          defaultRatio: 1.6,
+          minRatio: 1.0,
+          maxRatio: 2.2,
+        ),
       ),
       itemCount: round.choices.length,
       itemBuilder: (context, index) {
@@ -1887,6 +2299,9 @@ class _StroopChoiceGrid extends StatelessWidget {
   final StimulusColor? selected;
   final bool enabled;
   final bool revealed;
+
+  /// Vertical budget from the answer deck (see _ChoiceGrid).
+  final double? maxHeight;
   final void Function(StimulusColor) onPick;
 
   const _StroopChoiceGrid({
@@ -1894,19 +2309,33 @@ class _StroopChoiceGrid extends StatelessWidget {
     required this.selected,
     required this.enabled,
     required this.revealed,
+    this.maxHeight,
     required this.onPick,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildGrid(context, constraints.maxWidth),
+      );
+
+  Widget _buildGrid(BuildContext context, double availableWidth) {
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         mainAxisSpacing: AppSpacing.s8,
         crossAxisSpacing: AppSpacing.s8,
-        childAspectRatio: 2.4,
+        childAspectRatio: filledGridAspectRatio(
+          itemCount: round.options.length,
+          columns: 2,
+          width: availableWidth,
+          maxHeight: maxHeight,
+          defaultRatio: 2.4,
+          minRatio: 1.6,
+          maxRatio: 2.8,
+        ),
       ),
       itemCount: round.options.length,
       itemBuilder: (context, index) {
@@ -2033,24 +2462,41 @@ class _DeadDropPrompt extends StatelessWidget {
 class _DeadDropPadGrid extends StatelessWidget {
   final int? flashIndex;
   final bool recall;
+
+  /// Vertical budget from the answer deck (see _ChoiceGrid).
+  final double? maxHeight;
   final void Function(int) onPad;
 
   const _DeadDropPadGrid({
     required this.flashIndex,
     required this.recall,
+    this.maxHeight,
     required this.onPad,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildGrid(context, constraints.maxWidth),
+      );
+
+  Widget _buildGrid(BuildContext context, double availableWidth) {
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         mainAxisSpacing: AppSpacing.s8,
         crossAxisSpacing: AppSpacing.s8,
-        childAspectRatio: 1.15,
+        childAspectRatio: filledGridAspectRatio(
+          itemCount: deadDropPads.length,
+          columns: 2,
+          width: availableWidth,
+          maxHeight: maxHeight,
+          defaultRatio: 1.15,
+          minRatio: 0.95,
+          maxRatio: 1.6,
+        ),
       ),
       itemCount: deadDropPads.length,
       itemBuilder: (context, index) {
@@ -2121,6 +2567,9 @@ class _AuditChoiceGrid extends StatelessWidget {
   final int? selectedIndex;
   final bool enabled;
   final bool revealed;
+
+  /// Vertical budget from the answer deck (see _ChoiceGrid).
+  final double? maxHeight;
   final void Function(Attribute) onPick;
 
   const _AuditChoiceGrid({
@@ -2128,19 +2577,33 @@ class _AuditChoiceGrid extends StatelessWidget {
     required this.selectedIndex,
     required this.enabled,
     required this.revealed,
+    this.maxHeight,
     required this.onPick,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildGrid(context, constraints.maxWidth),
+      );
+
+  Widget _buildGrid(BuildContext context, double availableWidth) {
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         mainAxisSpacing: AppSpacing.s8,
         crossAxisSpacing: AppSpacing.s8,
-        childAspectRatio: 1.4,
+        childAspectRatio: filledGridAspectRatio(
+          itemCount: Attribute.values.length,
+          columns: 3,
+          width: availableWidth,
+          maxHeight: maxHeight,
+          defaultRatio: 1.4,
+          minRatio: 0.9,
+          maxRatio: 1.8,
+        ),
       ),
       itemCount: Attribute.values.length,
       itemBuilder: (context, index) {
@@ -2185,6 +2648,85 @@ class _AuditChoiceGrid extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Aspect ratio that lets an answer grid fill [maxHeight] at [columns]
+/// columns inside [width], clamped to readable cell proportions.
+///
+/// The run screen gives the answer deck a share of the viewport so the
+/// stimulus + cards feel anchored instead of floating above an empty
+/// band; the cells then stretch to that budget. Short screens keep the
+/// legacy [defaultRatio] because the clamp keeps cells sane.
+double filledGridAspectRatio({
+  required int itemCount,
+  required int columns,
+  required double width,
+  required double? maxHeight,
+  required double defaultRatio,
+  required double minRatio,
+  required double maxRatio,
+}) {
+  if (maxHeight == null || columns <= 0 || itemCount <= 0) {
+    return defaultRatio;
+  }
+  final rows = (itemCount / columns).ceil();
+  final cellWidth = (width - AppSpacing.s8 * (columns - 1)) / columns;
+  final cellHeight = (maxHeight - AppSpacing.s8 * (rows - 1)) / rows;
+  if (rows <= 0 || cellWidth <= 0 || cellHeight <= 0) return defaultRatio;
+  return (cellWidth / cellHeight).clamp(minRatio, maxRatio).toDouble();
+}
+
+/// Soft mask over the tunnel: transparent through the stimulus area,
+/// then fading to the canvas before the answer deck. Keeps the
+/// radar/ripple rings a stimulus-area effect so they never show
+/// through (or crowd) the answer cards.
+class _RadarMask extends StatelessWidget {
+  const _RadarMask();
+
+  /// Mirrors AppColors.canvas (#05070A) — gradient stops need consts.
+  static const Color _canvas = Color(0xFF05070A);
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x0005070A),
+            Color(0x0005070A),
+            Color(0xD905070A),
+            _canvas,
+          ],
+          stops: [0.0, 0.30, 0.46, 0.58],
+        ),
+      ),
+    );
+  }
+}
+
+/// Opaque, hairline-framed panel that owns the answer deck. Painting it
+/// above the tunnel guarantees the rings can never overlap or muddy
+/// HEXAGON / SQUARE / CIRCLE / BAR, and it anchors the grid block.
+class _AnswerDeck extends StatelessWidget {
+  final Widget child;
+
+  const _AnswerDeck({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
+      padding: const EdgeInsets.all(AppSpacing.s8),
+      decoration: BoxDecoration(
+        color: AppColors.canvas,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: child,
     );
   }
 }

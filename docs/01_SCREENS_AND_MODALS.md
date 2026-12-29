@@ -272,15 +272,28 @@ dividers, no bordered box around every stat (see visual tokens in
 `05_TECH_ARCHITECTURE.md` § Visual tokens; the mockup's boxed cards are
 superseded by this rule).
 
+**Shipped order (Phase 3):** the player's own record leads the screen.
+`CAREER STATS` → clearance XP ring → `IDENTITY · ACTIVE PROFILE` →
+commendation seals → cognitive mastery → `OPERATIVE DOSSIER & LORE`
+(archetype flavour + cosmetic loadout + classified logs).
+
 ```
 ┌─────────────────────────────────────────┐
-│ FIELD DOSSIER                           │
+│ FIELD DOSSIER                      [⚙]  │
+│                                         │
+│ CAREER STATS                            │  ← the record comes first
+│  27      18      44      92%            │
+│  BEST    BEST    RUNS    ACCURACY       │
+│  DEPTH   STREAK                         │
 │                                         │
 │        ╭───────────╮                    │
-│        │ OPERATIVE · II │               │
-│        │  1,278 / 2,500 │               │
-│        │  XP TO GHOST   │               │
-│        ╰───────────╯  ← XP ring        │
+│        │ WITNESS · II │                 │  ← clearance ring
+│        │ 1,278 / 2,500│                 │
+│        ╰───────────╯  XP TO NEXT        │
+│                                         │
+│ IDENTITY · ACTIVE PROFILE               │
+│ (avatar) WITNESS_07            [EDIT]   │
+│ AFFINITY: DIRECTION · WITNESS · II      │
 │                                         │
 │ COMMENDATION SEALS                      │
 │  [eye]   [flame]  [anchor] [eye]        │
@@ -292,15 +305,34 @@ superseded by this rule).
 │ SHAPE RECALL:      85%  ──────────▮     │
 │ DIRECTION RECALL:  78%  ──────────▮     │
 │                                         │
-│ BEST DEPTH 27 · BEST STREAK 18 · RUNS 44│
-│ [ VIEW ALL MILESTONES ]                 │
+│ OPERATIVE DOSSIER & LORE      [LORE]    │  ← flavour, not the profile
+│ VECTOR // VECTOR_09                     │
+│ "Archetype flavour only — perks are     │
+│  lore text, not an active modifier."    │
+│ LORE PERK: DIRECTION SPEED +20%         │
+│ ACTIVE 3-SLOT LOADOUT       [COSMETIC]  │
+│  OPTICS     Tactical visor   [EQUIPPED] │
+│  RIG        Comms harness    [EQUIPPED] │
+│  FIELD TAG  Field jacket     [EQUIPPED] │
+│ CLASSIFIED LOGS              0/2        │
+│  Unlocks free at DEPTH, or for beans.   │
+│  [LOG 01] [LOCKED]  [DEPTH 5] [100 ✦]   │
 └─────────────────────────────────────────┘
 ```
 
 Rules:
 - Seals and mastery bars are **derived** from stored counters (see
   `03_...` and `04_...`). Nothing here is stored separately.
-- Callsign + affinity editing lives here (see `02_...`).
+- **Identity vs operative:** `IDENTITY` is the player's live profile
+  (callsign, affinity, portrait — one EDIT trigger into the identity
+  sheet). `OPERATIVE DOSSIER & LORE` is the archetype's flavour card:
+  bios, lore perks and the cosmetic 3-slot loadout. Perk percentages
+  there are flavour text and never modify gameplay — the card says so
+  explicitly (`LORE` / `COSMETIC` tags).
+- **Classified logs** keep their two gates explicit: the `DEPTH <n>`
+  milestone (free unlock once reached) or `<cost> BEANS` to declassify
+  early. Gates are tagged and sit below every career stat so they never
+  read as competing numbers.
 - Settings gear opens sound/music/vibration. No speed-tier selector:
   difficulty is depth + rank offset.
 
@@ -336,6 +368,21 @@ three entitlements top, then optic themes / tunnel lenses.
 └─────────────────────────────────────────┘
 ```
 
+Shipped below the entitlements (Phase 3 scope polish):
+
+- **`SPEND` legend** — one line names all three currencies: Star Beans
+  (gear + outfits), Dust (forge), XP (optic unlocks).
+- **`3-SLOT GEAR LOADOUT & SHOP`** — one row per slot (`OPTICS` / `RIG`
+  / `FIELD TAG`, each tagged `COSMETIC`). Every card shows the item, its
+  perk label, `COSMETIC · <set>`, an ownership tag (`EQUIPPED` / `OWNED`
+  / `LOCKED`) and one action (`ACTIVE` / `EQUIP` / `BUY ✦ <price>`).
+  Gear perks are flavour text only — no stat effects.
+- **`OPTIC THEMES & TUNNEL LENSES`** — lock/trial captions, live preview.
+- **`DUST FORGE`** — rarity choice chips costed in DUST, never beans.
+- **`ROSTER & COSMETICS`** — operative sets with sort/filter; outfit chips
+  read `NAME · RARITY · EQUIPPED|OWNED|<cost> STAR BEANS|PACK DROP ONLY`
+  so currency and source are unambiguous.
+
 Rules:
 - Prices are fetched from Play at runtime; the figures above are the
   Play Console anchors, never hardcoded in the app.
@@ -345,6 +392,9 @@ Rules:
 - Banner may appear on this idle screen only (hidden when `isAdFree`).
 - On web, the three product rows are replaced by a Google Play CTA;
   themes and roster still browseable.
+- Rig copy is presentation only: `PackEngine.forgeCostFor`,
+  `GearItem.starBeanPrice` and `Outfit.coinCost` are read, never
+  re-derived, and `lib/core/**` pricing lives where it always did.
 
 ## 10. What this doc does not decide
 

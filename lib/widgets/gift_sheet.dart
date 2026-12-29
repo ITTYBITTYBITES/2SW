@@ -29,6 +29,11 @@ class GiftSheetData {
   // (run/cadence/pack/punchcard coins combined, per AppController;
   // the Hub daily crate passes its measured delta the same way);
   // 0 only when the grant moved no coins.
+  /// Total Star Bean balance AFTER this grant, when known. Rendered
+  /// as the player-facing "new balance" under the earned amount so a
+  /// reward always reads as "+X Star Beans · balance Y" instead of an
+  /// internal bookkeeping delta.
+  final int? beanBalanceAfter;
   final String? setName; // operative set display name
   final double? setCompletionAfter; // 0.0..1.0 after applying pack
   final String? nextUnlockHint;
@@ -46,6 +51,7 @@ class GiftSheetData {
     this.paletteName,
     this.pack,
     this.coinsEarned = 0,
+    this.beanBalanceAfter,
     this.setName,
     this.setCompletionAfter,
     this.nextUnlockHint,
@@ -80,6 +86,13 @@ Future<GiftSheetAction> showGiftSheet(
   GiftSheetData gift, {
   Future<void> Function(String operativeId, String outfitId)? onEquip,
   VoidCallback? onOpenRig,
+
+  /// Mode-specific debrief framing shown just before the next-action
+  /// CTA (e.g. "STROOP GAUNTLET — ink calls only; the words were
+  /// decoys."). Presentation only; the shared Reward Briefcase shell
+  /// is unchanged.
+  String? modeLabel,
+  String? modeFraming,
 }) async {
   final action = await showModalBottomSheet<GiftSheetAction>(
         context: context,
@@ -93,6 +106,8 @@ Future<GiftSheetAction> showGiftSheet(
           gift: gift,
           canEquipCallback: onEquip != null,
           canOpenRigCallback: onOpenRig != null,
+          modeLabel: modeLabel,
+          modeFraming: modeFraming,
         ),
       ) ??
       GiftSheetAction.collect;
@@ -111,11 +126,15 @@ class _GiftSheet extends StatelessWidget {
   final GiftSheetData gift;
   final bool canEquipCallback;
   final bool canOpenRigCallback;
+  final String? modeLabel;
+  final String? modeFraming;
 
   const _GiftSheet({
     required this.gift,
     required this.canEquipCallback,
     required this.canOpenRigCallback,
+    this.modeLabel,
+    this.modeFraming,
   });
 
   @override
@@ -127,6 +146,10 @@ class _GiftSheet extends StatelessWidget {
         (gift.hasPack
             ? gift.pack!.source.name.toUpperCase()
             : (gift.stampName != null ? 'CASE REWARD' : 'SUPPLY DROP'));
+
+    // Local copies so the null checks promote inside the builder.
+    final String? framing = modeFraming;
+    final String? label = modeLabel;
 
     final showEquip = gift.hasMatchingLoadout &&
         !gift.pack!.wasDuplicate &&
@@ -198,10 +221,18 @@ class _GiftSheet extends StatelessWidget {
                   value: '+${gift.xpReward} XP',
                   accent: AppColors.volt,
                 ),
+              // Player-facing Star Bean grant: "+X Star Beans" plus
+              // the updated total balance (no internal delta jargon).
               if (gift.effectiveCoins > 0)
                 _GiftRow(
-                  label: 'BEAN DELTA',
-                  value: '+${gift.effectiveCoins} STAR BEANS',
+                  label: 'STAR BEANS',
+                  value: '+${gift.effectiveCoins} Star Beans',
+                  accent: AppColors.gold,
+                ),
+              if (gift.effectiveCoins > 0 && gift.beanBalanceAfter != null)
+                _GiftRow(
+                  label: 'NEW BALANCE',
+                  value: '${gift.beanBalanceAfter} Star Beans',
                   accent: AppColors.gold,
                 ),
               if (gift.nextUnlockHint != null) ...[
@@ -263,6 +294,54 @@ class _GiftSheet extends StatelessWidget {
                   label: 'PITY COUNTERS',
                   value:
                       'RARE ${gift.pack!.pityNoRareAfter}/$pityRareThreshold · EPIC ${gift.pack!.pityNoEpicAfter}/$pityEpicThreshold',
+                ),
+              ],
+              // Mode-specific debrief framing: one crisp line about
+              // what this run actually exercised, right above the
+              // next-action CTA.
+              if (framing != null) ...[
+                const SizedBox(height: AppSpacing.s16),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s12,
+                    vertical: AppSpacing.s8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvas,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.hairline),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (label != null)
+                        Text(
+                          label,
+                          key: const ValueKey('gift-mode-label'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textScaler: MediaQuery.textScalerOf(context)
+                              .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(color: AppColors.volt),
+                        ),
+                      if (label != null)
+                        const SizedBox(height: AppSpacing.s4),
+                      Text(
+                        framing,
+                        key: const ValueKey('gift-mode-framing'),
+                        textScaler: MediaQuery.textScalerOf(context)
+                            .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontSize: 12,
+                              height: 1.25,
+                            ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
               const SizedBox(height: AppSpacing.s24),
@@ -327,7 +406,7 @@ class _GiftRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isBeanDelta = label == 'BEAN DELTA';
+    final isBeanDelta = label == 'STAR BEANS';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.s4),
       child: Row(

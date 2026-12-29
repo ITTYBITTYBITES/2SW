@@ -3,6 +3,13 @@
 // Fixes compile errors (AppSpacing.s8, non-const AppColors.volt), keeps filter
 // controls inside viewport bounds with Flexible/Expanded and OWNED scroll reset,
 // renders lens swatch artwork, and adds rarity/unlock/effect captions.
+//
+// Phase 3 scope polish (presentation only — no economy math lives here):
+// one currency legend (Star Beans / Dust / XP), a cosmetic-scope note on
+// the 3-slot loadout, per-card ownership tags (EQUIPPED / OWNED /
+// LOCKED), explicit `COSMETIC · <set>` lines, `BUY <price>` + Star Bean
+// icon for locked gear, and `PACK DROP ONLY` for outfit chips that are
+// not on the bean shop.
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -36,6 +43,14 @@ Future<String> grantTrialMessage(
       ? '24h trial unlocked for $themeName! Punchcard complete — +$punchCoins star beans!'
       : '24h trial unlocked for $themeName!';
 }
+
+/// Slot roles for the 3-slot loadout. Presentation only — the slot ids
+/// themselves are `optics` / `rig` / `fieldTag` everywhere in the app.
+const Map<String, String> gearSlotLabels = {
+  'optics': 'OPTICS',
+  'rig': 'RIG',
+  'fieldTag': 'FIELD TAG',
+};
 
 class RigScreen extends StatefulWidget {
   final AppController controller;
@@ -152,29 +167,90 @@ class _RigScreenState extends State<RigScreen> {
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                   ),
-                  const SizedBox(height: AppSpacing.s16),
+                  const SizedBox(height: AppSpacing.s4),
+                  // One line so no row below can be misread as the other
+                  // currency (Star Beans vs Dust vs XP).
+                  Text(
+                    'SPEND — STAR BEANS: gear & outfits · DUST: forge · '
+                    'XP: optic unlocks',
+                    key: const ValueKey('rig-currency-legend'),
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.2,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.s8),
                   const SectionHeader('3-SLOT GEAR LOADOUT & SHOP'),
+                  Text(
+                    'Cosmetic loadout — gear perks are flavour text, never '
+                    'stat modifiers. Every price below is in Star Beans.',
+                    key: const ValueKey('rig-gear-scope'),
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.25,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.s4),
                   for (final slot in ['optics', 'rig', 'fieldTag']) ...[
                     Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.s8, bottom: AppSpacing.s4),
-                      child: Text('SLOT: ${slot.toUpperCase()}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                      padding: const EdgeInsets.only(
+                          top: AppSpacing.s8, bottom: AppSpacing.s4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'SLOT: ${gearSlotLabels[slot] ?? slot.toUpperCase()}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.s8),
+                          ScopeTag('COSMETIC', color: AppColors.textSecondary),
+                        ],
+                      ),
                     ),
                     SizedBox(
-                      height: 84,
+                      height: 112,
                       child: ListView(
                         scrollDirection: Axis.horizontal,
-                        children: GearCatalog.seeded.itemsForSlot(slot).map((item) {
-                          final unlocked = widget.controller.isGearUnlocked(item.id);
-                          final equipped = widget.controller.equippedGearIdForSlot(slot) == item.id;
+                        children:
+                            GearCatalog.seeded.itemsForSlot(slot).map((item) {
+                          final unlocked =
+                              widget.controller.isGearUnlocked(item.id);
+                          final equipped = widget.controller
+                                  .equippedGearIdForSlot(slot) ==
+                              item.id;
+                          // Ownership state is spelled out on the card so
+                          // the button never has to carry it alone.
+                          final status = equipped
+                              ? 'EQUIPPED'
+                              : (unlocked ? 'OWNED' : 'LOCKED');
+                          final statusColor = equipped
+                              ? AppColors.volt
+                              : (unlocked
+                                  ? AppColors.cyan
+                                  : AppColors.textSecondary);
                           return Container(
                             width: 180,
-                            margin: const EdgeInsets.only(right: AppSpacing.s8),
+                            margin:
+                                const EdgeInsets.only(right: AppSpacing.s8),
                             padding: const EdgeInsets.all(AppSpacing.s8),
                             decoration: BoxDecoration(
                               color: AppColors.surface,
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: equipped ? AppColors.volt : (unlocked ? AppColors.cyan : AppColors.hairline),
+                                color: equipped
+                                    ? AppColors.volt
+                                    : (unlocked
+                                        ? AppColors.cyan
+                                        : AppColors.hairline),
                                 width: equipped ? 1.5 : 1,
                               ),
                             ),
@@ -183,37 +259,80 @@ class _RigScreenState extends State<RigScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
                                     Expanded(
-                                      child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                      child: Text(item.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800)),
                                     ),
-                                    if (equipped)
-                                      Text('EQUIPPED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.volt)),
+                                    const SizedBox(width: 4),
+                                    ScopeTag(status, color: statusColor),
                                   ],
                                 ),
                                 const SizedBox(height: 2),
-                                Text(item.perkLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: AppColors.textSecondary)),
-                                const SizedBox(height: 4),
+                                Text(item.perkLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 10,
+                                        color: AppColors.textSecondary)),
+                                const SizedBox(height: 2),
+                                Text('COSMETIC · ${item.setTag}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 9,
+                                        color: AppColors.textSecondary)),
+                                const SizedBox(height: 6),
                                 SizedBox(
-                                  height: 24,
+                                  height: 26,
+                                  width: double.infinity,
                                   child: OutlinedButton(
+                                    key: ValueKey('gear-action-${item.id}'),
                                     style: OutlinedButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                                      side: BorderSide(color: equipped ? AppColors.volt : AppColors.cyan),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                      side: BorderSide(
+                                          color: equipped
+                                              ? AppColors.volt
+                                              : AppColors.cyan),
                                     ),
                                     onPressed: () async {
-                                      final (success, msg) = await widget.controller.unlockAndEquipGear(item);
+                                      final (_, msg) = await widget.controller
+                                          .unlockAndEquipGear(item);
                                       if (!context.mounted) return;
-                                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                              SnackBar(content: Text(msg)));
                                     },
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(equipped ? 'ACTIVE' : (unlocked ? 'EQUIP' : '${item.starBeanPrice}'), style: const TextStyle(fontSize: 10)),
-                                        if (!unlocked && !equipped) ...[
-                                          const SizedBox(width: 2),
+                                        if (equipped)
+                                          const Text('ACTIVE',
+                                              style:
+                                                  TextStyle(fontSize: 10)),
+                                        if (!equipped && unlocked)
+                                          const Text('EQUIP',
+                                              style:
+                                                  TextStyle(fontSize: 10)),
+                                        if (!unlocked) ...[
+                                          const Text('BUY',
+                                              style:
+                                                  TextStyle(fontSize: 10)),
+                                          const SizedBox(width: 4),
                                           const StarBeanIcon(size: 10),
+                                          const SizedBox(width: 3),
+                                          Text('${item.starBeanPrice}',
+                                              style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontFeatures: [
+                                                    FontFeature
+                                                        .tabularFigures()
+                                                  ])),
                                         ],
                                       ],
                                     ),
@@ -334,7 +453,7 @@ class _RigScreenState extends State<RigScreen> {
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('Purchases restored.'),
+                              content: Text(kPurchasesRestoredMessage),
                             ),
                           );
                         },
@@ -544,6 +663,17 @@ class _RigScreenState extends State<RigScreen> {
                           },
                   ),
                   const SectionHeader('ROSTER & COSMETICS'),
+                  Text(
+                    'Outfits and frames are cosmetic. Star Beans buy '
+                    'coin-shop pieces; PACK DROP items come only from packs.',
+                    key: const ValueKey('rig-roster-scope'),
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.25,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.s8),
                   // Constrained filter controls inside viewport bounds (no horizontal overflow).
                   Row(
                     children: [
@@ -1053,7 +1183,7 @@ class _OperativeRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${unlocked ? 'UNLOCKED' : 'LOCKED · PACK DROP'} · ${(completion * 100).round()}% SET',
+                      '${unlocked ? 'OWNED' : 'LOCKED · PACK DROP'} · ${(completion * 100).round()}% SET',
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
                             fontSize: 10,
                             fontFeatures: const [FontFeature.tabularFigures()],
@@ -1083,7 +1213,7 @@ class _OperativeRow extends StatelessWidget {
                       ? 'OWNED'
                       : (outfit.coinShop
                           ? '${outfit.coinCost} STAR BEANS'
-                          : 'PACK'));
+                          : 'PACK DROP ONLY'));
               return ChoiceChip(
                 // Visible equipped checkmark + volt label/border on the
                 // dark chip surface (never a bare pill with no label).

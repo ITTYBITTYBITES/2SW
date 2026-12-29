@@ -7,7 +7,7 @@
 // overflow at narrow widths and large text scales, Hub integration
 // (ENTER launches the selected mode), a seeded Audit/Delta round
 // scoring correct/wrong calls through to the shared debrief, and
-// Audit completion earning the GiftSheet (BEAN DELTA) path.
+// Audit completion earning the GiftSheet (Star Beans) path.
 
 import 'dart:math' as math;
 
@@ -119,7 +119,7 @@ void main() {
       );
       expect(
         CaseMode.values.map((m) => m.shortLabel),
-        ['STD', 'DAILY', 'AUDIT Δ', 'STROOP', 'DROP'],
+        ['FIELD', 'DAILY', 'AUDIT Δ', 'STROOP', 'DROP'],
       );
       expect(CaseMode.stroopGauntlet.label, 'STROOP GAUNTLET');
       expect(CaseMode.deadDrop.label, 'DEAD DROP');
@@ -178,7 +178,7 @@ void main() {
           find.byKey(const ValueKey('case-mode-dead_drop')), findsOneWidget);
       expect(find.bySemanticsLabel('STANDARD mode'), findsOneWidget);
       expect(
-        tester.widget<Text>(find.text('STD')).style?.color,
+        tester.widget<Text>(find.text('FIELD')).style?.color,
         AppColors.volt,
       );
       expect(tester.takeException(), isNull);
@@ -206,8 +206,8 @@ void main() {
         AppColors.volt,
       );
       expect(
-        tester.widget<Text>(find.text('STD')).style?.color,
-        AppColors.textSecondary,
+        tester.widget<Text>(find.text('FIELD')).style?.color,
+        AppColors.textPrimary,
       );
       expect(tester.takeException(), isNull);
     });
@@ -257,7 +257,7 @@ void main() {
 
       expect(find.byType(CaseModeSelector), findsOneWidget);
       expect(
-        tester.widget<Text>(find.text('STD')).style?.color,
+        tester.widget<Text>(find.text('FIELD')).style?.color,
         AppColors.volt,
       );
 
@@ -382,7 +382,7 @@ void main() {
       await tester.tap(find.text('BACK TO TUNNEL'));
       await tester.pump(const Duration(milliseconds: 600));
       // Shared Reward Briefcase shell after debrief dismissal.
-      expect(find.text('BEAN DELTA'), findsOneWidget);
+      expect(find.text('STAR BEANS'), findsOneWidget);
       expect(find.byType(StarBeanIcon), findsWidgets);
       // 490 + 10 banked + 100 rank-up milestone XP.
       expect(controller.state.xp, 600);

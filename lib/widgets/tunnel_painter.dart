@@ -165,6 +165,12 @@ class _TunnelBackgroundState extends State<TunnelBackground>
   late final AnimationController _offsetController;
   late final AnimationController _pulseController;
 
+  /// Merged repaint listenable, created once. Building
+  /// `Listenable.merge([...])` inside `build` would allocate a new
+  /// listenable (and re-subscribe the AnimatedBuilder) on every parent
+  /// rebuild — the Hub rebuilds on every state notification.
+  late final Listenable _repaint;
+
   @override
   void initState() {
     super.initState();
@@ -176,6 +182,7 @@ class _TunnelBackgroundState extends State<TunnelBackground>
       duration: const Duration(milliseconds: 550),
       vsync: this,
     );
+    _repaint = Listenable.merge([_offsetController, _pulseController]);
   }
 
   @override
@@ -199,7 +206,7 @@ class _TunnelBackgroundState extends State<TunnelBackground>
   Widget build(BuildContext context) {
     final reduced = MediaQuery.disableAnimationsOf(context);
     return AnimatedBuilder(
-      animation: Listenable.merge([_offsetController, _pulseController]),
+      animation: _repaint,
       builder: (context, child) {
         final pulse = widget.state == TunnelState.correct ||
                 widget.state == TunnelState.wrong
@@ -211,17 +218,26 @@ class _TunnelBackgroundState extends State<TunnelBackground>
           final shake = pulse * 6;
           offset += (math.sin(_offsetController.value * 40) * shake) / 200;
         }
-        return CustomPaint(
-          painter: TunnelPainter(
-            offset: offset,
-            speedFactor: widget.speedFactor,
-            accent: widget.theme.color,
-            secondary: widget.theme.secondary,
-            state: widget.state,
-            pulse: pulse,
-            reducedMotion: reduced,
+        // Own layer: this painter re-records every frame, so without a
+        // boundary the whole route (HUD, briefing, answer grid) would be
+        // repainted at 60fps. With it, only this layer repaints and the
+        // static siblings are reused. isComplex + willChange tells the
+        // raster cache not to try caching an always-changing layer.
+        return RepaintBoundary(
+          child: CustomPaint(
+            painter: TunnelPainter(
+              offset: offset,
+              speedFactor: widget.speedFactor,
+              accent: widget.theme.color,
+              secondary: widget.theme.secondary,
+              state: widget.state,
+              pulse: pulse,
+              reducedMotion: reduced,
+            ),
+            size: Size.infinite,
+            isComplex: true,
+            willChange: true,
           ),
-          size: Size.infinite,
         );
       },
     );

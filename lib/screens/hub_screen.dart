@@ -432,6 +432,7 @@ class HubScreen extends StatelessWidget {
                                   categoryLabel: 'DAILY CRATE',
                                   xpReward: 250,
                                   coinsEarned: crateCoinsEarned,
+                                  beanBalanceAfter: controller.state.coins,
                                 ),
                                 onEquip: controller.equipOutfit,
                                 onOpenRig: onOpenRig,
@@ -497,9 +498,19 @@ class HubScreen extends StatelessWidget {
   }
 }
 
+/// Accent that frames a mode's family: volt for the primary
+/// observation path, cyan for the specialist drills, gold for the
+/// daily schedule wrapper. Presentation only.
+Color caseModeAccent(CaseMode mode) => switch (mode.family) {
+      CaseModeFamily.observation => AppColors.volt,
+      CaseModeFamily.specialist => AppColors.cyan,
+      CaseModeFamily.schedule => AppColors.gold,
+    };
+
 /// Phase 4: compact single-row case-mode selector for the Hub.
 /// One row of selectable modes (available catalogue entries only),
-/// no cards or extra navigation. Selection is controlled by the
+/// no cards or extra navigation, plus ONE plain-language readout
+/// line explaining the selected mode. Selection is controlled by the
 /// caller (MainShell owns the active mode; default standard).
 class CaseModeSelector extends StatelessWidget {
   final CaseMode value;
@@ -511,18 +522,61 @@ class CaseModeSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final modes = CaseMode.selectable;
     final handler = onChanged;
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        for (var i = 0; i < modes.length; i++) ...[
-          if (i > 0) const SizedBox(width: AppSpacing.s8),
-          Expanded(
-            child: _CaseModeChip(
-              mode: modes[i],
-              selected: modes[i] == value,
-              onTap: handler == null ? null : () => handler(modes[i]),
+        Row(
+          children: [
+            for (var i = 0; i < modes.length; i++) ...[
+              if (i > 0) const SizedBox(width: AppSpacing.s8),
+              Expanded(
+                child: _CaseModeChip(
+                  mode: modes[i],
+                  selected: modes[i] == value,
+                  onTap: handler == null ? null : () => handler(modes[i]),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: AppSpacing.s8),
+        // ONE readout line: what the selected mode actually asks the
+        // player to do, in plain words (never internal jargon).
+        Semantics(
+          liveRegion: true,
+          label: '${value.label} mode: ${value.readout}',
+          child: ExcludeSemantics(
+            child: Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: caseModeAccent(value),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.s8),
+                Expanded(
+                  child: Text(
+                    value.readout,
+                    key: const ValueKey('case-mode-readout'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textScaler: MediaQuery.textScalerOf(context)
+                        .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontSize: 12,
+                          height: 1.2,
+                          color: AppColors.textSecondary,
+                        ),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ],
     );
   }
@@ -541,6 +595,19 @@ class _CaseModeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = caseModeAccent(mode);
+    // Primary observation path reads brightest when unselected; the
+    // specialist drills and the daily wrapper sit back one step
+    // without losing any function.
+    final observation = mode.isObservationPath;
+    final Color labelColor = selected
+        ? accent
+        : (observation ? AppColors.textPrimary : AppColors.textSecondary);
+    final Color borderColor = selected
+        ? accent
+        : (observation
+            ? AppColors.hairline
+            : AppColors.hairline.withValues(alpha: 0.55));
     return Semantics(
       container: true,
       button: true,
@@ -559,11 +626,11 @@ class _CaseModeChip extends StatelessWidget {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected
-                ? AppColors.volt.withValues(alpha: 0.14)
-                : AppColors.surface.withValues(alpha: 0.6),
+                ? accent.withValues(alpha: 0.14)
+                : AppColors.surface.withValues(alpha: observation ? 0.6 : 0.35),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: selected ? AppColors.volt : AppColors.hairline,
+              color: borderColor,
               width: selected ? 1.5 : 1,
             ),
           ),
@@ -577,9 +644,9 @@ class _CaseModeChip extends StatelessWidget {
                 .clamp(minScaleFactor: 0.85, maxScaleFactor: 1.15),
             style: TextStyle(
               fontSize: 11,
-              fontWeight: FontWeight.w800,
+              fontWeight: observation ? FontWeight.w800 : FontWeight.w700,
               letterSpacing: 0.8,
-              color: selected ? AppColors.volt : AppColors.textSecondary,
+              color: labelColor,
             ),
           ),
         ),

@@ -38,8 +38,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(StarBeanIcon), findsWidgets);
-    expect(find.textContaining('BEAN DELTA'), findsOneWidget);
-    expect(find.textContaining('+300 STAR BEANS'), findsOneWidget);
+    expect(find.text('STAR BEANS'), findsOneWidget);
+    expect(find.text('+300 Star Beans'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
