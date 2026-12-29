@@ -1028,8 +1028,7 @@ Future<void> showSettingsSheet(
                           setSheetState(() => restoring = false);
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                                content:
-                                    const Text(kPurchasesRestoredMessage)),
+                                content: Text(kPurchasesRestoredMessage)),
                           );
                         },
                 ),

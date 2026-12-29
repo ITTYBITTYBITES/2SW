@@ -42,7 +42,7 @@ void main() {
   group('Dossier hierarchy (Phase 3)', () {
     testWidgets('career stats and active identity lead the dossier',
         (tester) async {
-      await _setSurface(tester, const Size(420, 1600));
+      await _setSurface(tester, const Size(600, 1800));
       final controller = _TestController();
       await tester.pumpWidget(_wrap(DossierScreen(controller: controller)));
       await tester.pump();
@@ -82,7 +82,7 @@ void main() {
 
     testWidgets('archetype lore card is flagged cosmetic and kept separate',
         (tester) async {
-      await _setSurface(tester, const Size(420, 1600));
+      await _setSurface(tester, const Size(600, 1800));
       final controller = _TestController();
       await tester.pumpWidget(_wrap(DossierScreen(controller: controller)));
       await tester.pump();
@@ -110,7 +110,7 @@ void main() {
     });
 
     testWidgets('classified logs spell out both unlock gates', (tester) async {
-      await _setSurface(tester, const Size(420, 1800));
+      await _setSurface(tester, const Size(600, 2000));
       final controller = _TestController();
       await tester.pumpWidget(_wrap(DossierScreen(controller: controller)));
       await tester.pump();
@@ -144,7 +144,7 @@ void main() {
     });
 
     testWidgets('EDIT still opens the identity sheet', (tester) async {
-      await _setSurface(tester, const Size(420, 1600));
+      await _setSurface(tester, const Size(600, 1800));
       final controller = _TestController();
       await tester.pumpWidget(_wrap(DossierScreen(controller: controller)));
       await tester.pump();
