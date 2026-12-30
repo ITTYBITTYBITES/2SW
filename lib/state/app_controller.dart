@@ -24,6 +24,7 @@ import '../data/operatives.dart';
 import '../widgets/gift_sheet.dart';
 
 import '../services/ad_service.dart' as live_ads;
+import '../services/analytics_service.dart';
 import '../services/audio_service.dart' as live_audio;
 import '../services/billing_service.dart' as live_billing;
 import '../services/leaderboard_service.dart' as live_lb;
@@ -763,6 +764,7 @@ class AppController extends ChangeNotifier {
       final earned = await withBgmDuckedForAd(
           () => adGateway.showRewarded(RewardedSurface.crate));
       if (!earned) return false;
+      AnalyticsService.logRewardedEarned('crate');
       _state = _state.copyWith(xp: _state.xp + 250, lastCrateClaim: today);
       _state = _stampPunchcard(_state, todayKey: today);
       await _save();
@@ -908,6 +910,7 @@ class AppController extends ChangeNotifier {
       final earned = await withBgmDuckedForAd(
           () => adGateway.showRewarded(RewardedSurface.doubleXp));
       if (!earned) return (false, 0);
+      AnalyticsService.logRewardedEarned('theme_trial');
       final now = DateTime.now().toUtc();
       final expiry = now.add(const Duration(hours: 24)).toIso8601String();
       _state = _state.copyWith(

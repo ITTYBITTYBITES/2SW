@@ -17,6 +17,7 @@ import '../data/case_mode.dart';
 import '../data/dead_drop.dart';
 import '../data/operatives.dart';
 import '../data/stroop_gauntlet.dart';
+import '../services/analytics_service.dart';
 import '../services/audio_service.dart' as live_audio;
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -368,6 +369,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       isCaseRun: config.isCaseRun,
       caseCheck: config.caseCheck,
     );
+    AnalyticsService.logRunStart(_engine.depth);
     if (_isAuditMode) {
       _auditTotal = widget.auditRoundCount.clamp(1, 30);
       _auditRng = math.Random(widget.auditRandomSeed);
@@ -1096,6 +1098,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     if (_engine.state == RunState.breach) {
       widget.controller.audioGateway.playSfx(AudioCue.breach);
       widget.controller.triggerHapticHeavy();
+      AnalyticsService.logBreach(_engine.depth);
       final continued =
           await showBreachRepair(context, controller: widget.controller);
       if (!mounted) return;
@@ -1126,6 +1129,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       widget.controller.audioGateway.playSfx(AudioCue.caseCleared);
       widget.controller.triggerHapticMedium();
     }
+    AnalyticsService.logRunFinish(
+      result.maxDepth,
+      result.shown,
+      result.shown > 0 ? result.correct / result.shown : 0.0,
+    );
     final gift = await widget.controller.finishRun(
       result,
       bonusCoins: _isStroopMode ? _stroopBonusBeans : 0,

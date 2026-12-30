@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../core/ad_service.dart';
 import '../core/run_engine.dart';
+import '../services/analytics_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -45,6 +46,7 @@ Future<bool> showBreachRepair(
                       () => controller.adGateway
                           .showRewarded(RewardedSurface.breach));
                   if (earned && context.mounted) {
+                    AnalyticsService.logRewardedEarned('breach');
                     Navigator.of(context).pop(true);
                   } else if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -208,6 +210,7 @@ Future<DebriefAction> showDebrief(
                       .showRewarded(RewardedSurface.doubleXp));
               if (!context.mounted) return;
               if (earned) {
+                AnalyticsService.logRewardedEarned('double_xp');
                 final punchCoins =
                     await controller.applyDoubleXp(result.xpEarned);
                 if (!context.mounted) return;
