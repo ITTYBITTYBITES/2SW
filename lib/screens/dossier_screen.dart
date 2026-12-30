@@ -1037,7 +1037,7 @@ Future<void> showSettingsSheet(
                   padding: const EdgeInsets.only(top: AppSpacing.s8),
                   child: Text(
                     // Keep in sync with pubspec.yaml version.
-                    'Second Witness v4.0.0+400 · ITTYBITTYBITES',
+                    'Second Witness v4.0.0+401 · ITTYBITTYBITES',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
                   ),
