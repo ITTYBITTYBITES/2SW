@@ -1040,9 +1040,11 @@ class _ProductRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: AppSpacing.s8),
-          FilledButton(
-            onPressed: _buyEnabled ? onBuy : null,
-            child: Text(_status),
+          Flexible(
+            child: FilledButton(
+              onPressed: _buyEnabled ? onBuy : null,
+              child: Text(_status, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
           ),
         ],
       ),

@@ -17,7 +17,49 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../core/ad_service.dart';
 import '../core/app_config.dart';
 
+/// Tracks one fullscreen ad presentation (interstitial or rewarded) so
+/// callers resolve strictly on ad dismissal (or show failure / teardown),
+/// never on show-start or early reward-earned (C-03).
+class AdDismissalTracker {
+  final bool isRewarded;
+  final Completer<bool> _completer = Completer<bool>();
+  bool _showed = false;
+  bool _earned = false;
+
+  AdDismissalTracker({required this.isRewarded});
+
+  bool get isCompleted => _completer.isCompleted;
+  bool get showed => _showed;
+  bool get earned => _earned;
+  Future<bool> get future => _completer.future;
+
+  void markShowed() {
+    _showed = true;
+  }
+
+  /// Record that the user earned the reward without resolving yet:
+  /// resolution waits until [completeOnDismiss] so BGM stays ducked and
+  /// no post-ad modal/round presents underneath an active end-card.
+  void markEarned() {
+    _earned = true;
+  }
+
+  void completeOnDismiss() {
+    if (!_completer.isCompleted) {
+      _completer.complete(isRewarded ? _earned : true);
+    }
+  }
+
+  void completeFailed() {
+    if (!_completer.isCompleted) {
+      _completer.complete(false);
+    }
+  }
+}
+
 class AdMobGateway implements AdGateway {
+  bool _disposed = false;
+
   bool _preloaded = false;
   InterstitialAd? _interstitialAd;
   bool _loadInFlight = false;
@@ -30,6 +72,28 @@ class AdMobGateway implements AdGateway {
   Timer? _rewardedRetryTimer;
   int _rewardedRetryAttempts = 0;
 
+  final Set<AdDismissalTracker> _activePresentations = {};
+
+  /// True while any fullscreen interstitial or rewarded presentation is
+  /// currently awaiting dismissal.
+  bool get isAdPresenting => _activePresentations.isNotEmpty;
+
+  /// Resolves once every currently presenting fullscreen ad has dismissed
+  /// or failed to show.
+  Future<void> waitForAdDismissal() async {
+    while (_activePresentations.isNotEmpty) {
+      final snapshot = List<AdDismissalTracker>.of(_activePresentations);
+      await Future.wait(snapshot.map((t) => t.future));
+    }
+  }
+
+  AdDismissalTracker _trackPresentation({required bool isRewarded}) {
+    final tracker = AdDismissalTracker(isRewarded: isRewarded);
+    _activePresentations.add(tracker);
+    tracker.future.whenComplete(() => _activePresentations.remove(tracker));
+    return tracker;
+  }
+
   static const int _maxPreloadRetries = 5;
   static const List<Duration> _retryDelays = [
     Duration(seconds: 5),
@@ -40,15 +104,19 @@ class AdMobGateway implements AdGateway {
   ];
 
   @override
-  bool get interstitialPreloaded => _preloaded && _interstitialAd != null;
+  bool get interstitialPreloaded =>
+      !_disposed && _preloaded && _interstitialAd != null;
 
-  bool get rewardedPreloaded => _rewardedPreloaded && _rewardedAd != null;
+  bool get rewardedPreloaded =>
+      !_disposed && _rewardedPreloaded && _rewardedAd != null;
 
   @override
   Future<void> initialize() async {
-    if (kIsWeb) return; // defence in depth: controller uses NoOp on web
+    if (kIsWeb || _disposed) return; // defence in depth: controller uses NoOp on web
     await MobileAds.instance.initialize();
+    if (_disposed) return;
     await preloadInterstitial();
+    if (_disposed) return;
     await preloadRewarded();
   }
 
@@ -57,6 +125,7 @@ class AdMobGateway implements AdGateway {
   /// gateway is otherwise app-lifetime, mirroring the audio and billing
   /// gateway disposal paths. Safe to call twice.
   Future<void> dispose() async {
+    _disposed = true;
     _retryTimer?.cancel();
     _retryTimer = null;
     _rewardedRetryTimer?.cancel();
@@ -65,6 +134,11 @@ class AdMobGateway implements AdGateway {
     _rewardedLoadInFlight = false;
     _preloaded = false;
     _rewardedPreloaded = false;
+
+    for (final tracker in List<AdDismissalTracker>.of(_activePresentations)) {
+      tracker.completeFailed();
+    }
+    _activePresentations.clear();
 
     final interstitial = _interstitialAd;
     _interstitialAd = null;
@@ -81,6 +155,7 @@ class AdMobGateway implements AdGateway {
 
   @override
   Future<void> preloadInterstitial() async {
+    if (_disposed) return;
     _retryTimer?.cancel();
     _retryTimer = null;
     _retryAttempts = 0;
@@ -88,6 +163,7 @@ class AdMobGateway implements AdGateway {
   }
 
   Future<void> preloadRewarded() async {
+    if (_disposed) return;
     _rewardedRetryTimer?.cancel();
     _rewardedRetryTimer = null;
     _rewardedRetryAttempts = 0;
@@ -98,7 +174,7 @@ class AdMobGateway implements AdGateway {
   /// Runs synchronously up to the load call, so back-to-back callers
   /// cannot both start a load.
   Future<void> _beginLoad() async {
-    if (kIsWeb || _loadInFlight || interstitialPreloaded) return;
+    if (kIsWeb || _disposed || _loadInFlight || interstitialPreloaded) return;
     _loadInFlight = true;
     try {
       await InterstitialAd.load(
@@ -107,6 +183,10 @@ class AdMobGateway implements AdGateway {
         adLoadCallback: InterstitialAdLoadCallback(
           onAdLoaded: (ad) {
             _loadInFlight = false;
+            if (_disposed) {
+              ad.dispose().ignore();
+              return;
+            }
             _retryAttempts = 0;
             final previous = _interstitialAd;
             _interstitialAd = ad;
@@ -118,18 +198,21 @@ class AdMobGateway implements AdGateway {
               onAdDismissedFullScreenContent: (ad) {
                 ad.dispose();
                 _preloaded = false;
-                unawaited(preloadInterstitial());
+                if (identical(_interstitialAd, ad)) _interstitialAd = null;
+                if (!_disposed) unawaited(preloadInterstitial());
               },
               onAdFailedToShowFullScreenContent: (ad, error) {
                 ad.dispose();
                 _preloaded = false;
-                unawaited(preloadInterstitial());
+                if (identical(_interstitialAd, ad)) _interstitialAd = null;
+                if (!_disposed) unawaited(preloadInterstitial());
               },
             );
           },
           onAdFailedToLoad: (error) {
             _loadInFlight = false;
             _preloaded = false;
+            if (_disposed) return;
             _schedulePreloadRetry();
           },
         ),
@@ -139,12 +222,14 @@ class AdMobGateway implements AdGateway {
       // error from the fire-and-forget callback reloads.
       _loadInFlight = false;
       _preloaded = false;
+      if (_disposed) return;
       debugPrint('[AdMobGateway] interstitial load threw ($e); scheduling retry');
       _schedulePreloadRetry();
     }
   }
 
   void _schedulePreloadRetry() {
+    if (_disposed) return;
     if (_retryAttempts >= _maxPreloadRetries) {
       debugPrint(
         '[AdMobGateway] interstitial preload retries exhausted '
@@ -156,12 +241,13 @@ class AdMobGateway implements AdGateway {
     _retryAttempts++;
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
+      if (_disposed) return;
       unawaited(_beginLoad());
     });
   }
 
   Future<void> _beginRewardedLoad() async {
-    if (kIsWeb || _rewardedLoadInFlight || rewardedPreloaded) return;
+    if (kIsWeb || _disposed || _rewardedLoadInFlight || rewardedPreloaded) return;
     _rewardedLoadInFlight = true;
     try {
       await RewardedAd.load(
@@ -170,6 +256,10 @@ class AdMobGateway implements AdGateway {
         rewardedAdLoadCallback: RewardedAdLoadCallback(
           onAdLoaded: (ad) {
             _rewardedLoadInFlight = false;
+            if (_disposed) {
+              ad.dispose().ignore();
+              return;
+            }
             _rewardedRetryAttempts = 0;
             final previous = _rewardedAd;
             _rewardedAd = ad;
@@ -182,13 +272,13 @@ class AdMobGateway implements AdGateway {
                 ad.dispose();
                 _rewardedPreloaded = false;
                 _rewardedAd = null;
-                unawaited(preloadRewarded());
+                if (!_disposed) unawaited(preloadRewarded());
               },
               onAdFailedToShowFullScreenContent: (ad, error) {
                 ad.dispose();
                 _rewardedPreloaded = false;
                 _rewardedAd = null;
-                unawaited(preloadRewarded());
+                if (!_disposed) unawaited(preloadRewarded());
               },
             );
           },
@@ -196,6 +286,7 @@ class AdMobGateway implements AdGateway {
             _rewardedLoadInFlight = false;
             _rewardedPreloaded = false;
             _rewardedAd = null;
+            if (_disposed) return;
             _scheduleRewardedPreloadRetry();
           },
         ),
@@ -204,12 +295,14 @@ class AdMobGateway implements AdGateway {
       _rewardedLoadInFlight = false;
       _rewardedPreloaded = false;
       _rewardedAd = null;
+      if (_disposed) return;
       debugPrint('[AdMobGateway] rewarded load threw ($e); scheduling retry');
       _scheduleRewardedPreloadRetry();
     }
   }
 
   void _scheduleRewardedPreloadRetry() {
+    if (_disposed) return;
     if (_rewardedRetryAttempts >= _maxPreloadRetries) {
       debugPrint(
         '[AdMobGateway] rewarded preload retries exhausted '
@@ -221,33 +314,57 @@ class AdMobGateway implements AdGateway {
     _rewardedRetryAttempts++;
     _rewardedRetryTimer?.cancel();
     _rewardedRetryTimer = Timer(delay, () {
+      if (_disposed) return;
       unawaited(_beginRewardedLoad());
     });
   }
 
   @override
   Future<bool> showInterstitial() async {
-    if (!interstitialPreloaded) return false;
+    if (_disposed || !interstitialPreloaded) return false;
     final ad = _interstitialAd!;
     // Claim synchronously before any await: a concurrent second
     // call sees no ad ready and returns false.
     _interstitialAd = null;
     _preloaded = false;
+
+    // C-03: Resolve strictly on ad dismissal (or failed-to-show), not when
+    // ad.show() begins presenting, so BGM stays ducked and post-run sheets
+    // never present underneath a live fullscreen interstitial.
+    final tracker = _trackPresentation(isRewarded: false);
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdShowedFullScreenContent: (_) => tracker.markShowed(),
+      onAdDismissedFullScreenContent: (dismissedAd) {
+        dismissedAd.dispose().ignore();
+        _preloaded = false;
+        tracker.completeOnDismiss();
+        if (!_disposed) unawaited(preloadInterstitial());
+      },
+      onAdFailedToShowFullScreenContent: (failedAd, error) {
+        failedAd.dispose().ignore();
+        _preloaded = false;
+        tracker.completeFailed();
+        if (!_disposed) unawaited(preloadInterstitial());
+      },
+    );
+
     try {
       await ad.show();
     } catch (e) {
       // Fail-open: a throwing show must not abort the post-run flow
       // (gift sheet / navigation) that awaits the gate.
       debugPrint('[AdMobGateway] interstitial show threw ($e)');
-      unawaited(ad.dispose());
+      ad.dispose().ignore();
+      tracker.completeFailed();
+      if (!_disposed) unawaited(preloadInterstitial());
       return false;
     }
-    return true;
+    return tracker.future;
   }
 
   @override
   Future<bool> showRewarded(RewardedSurface surface) async {
-    if (kIsWeb) return false;
+    if (kIsWeb || _disposed) return false;
 
     // If preloaded ad is ready, show immediately without waiting for load spinner.
     if (rewardedPreloaded) {
@@ -255,37 +372,42 @@ class AdMobGateway implements AdGateway {
       _rewardedAd = null;
       _rewardedPreloaded = false;
 
-      final completer = Completer<bool>();
+      // C-03: Record reward in onUserEarnedReward, but resolve ONLY on
+      // onAdDismissedFullScreenContent (or failure) so BGM stays ducked and
+      // Breach Repair / Double-XP continuations never fire behind an end-card.
+      final tracker = _trackPresentation(isRewarded: true);
       ad.fullScreenContentCallback = FullScreenContentCallback(
-        onAdDismissedFullScreenContent: (ad) {
-          ad.dispose();
-          if (!completer.isCompleted) completer.complete(false);
-          unawaited(preloadRewarded());
+        onAdShowedFullScreenContent: (_) => tracker.markShowed(),
+        onAdDismissedFullScreenContent: (dismissedAd) {
+          dismissedAd.dispose().ignore();
+          tracker.completeOnDismiss();
+          if (!_disposed) unawaited(preloadRewarded());
         },
-        onAdFailedToShowFullScreenContent: (ad, error) {
-          ad.dispose();
-          if (!completer.isCompleted) completer.complete(false);
-          unawaited(preloadRewarded());
+        onAdFailedToShowFullScreenContent: (failedAd, error) {
+          failedAd.dispose().ignore();
+          tracker.completeFailed();
+          if (!_disposed) unawaited(preloadRewarded());
         },
       );
 
       try {
         await ad.show(
           onUserEarnedReward: (ad, reward) {
-            if (!completer.isCompleted) completer.complete(true);
+            tracker.markEarned();
           },
         );
       } catch (e) {
         debugPrint('[AdMobGateway] preloaded rewarded show threw ($e)');
-        unawaited(ad.dispose());
-        unawaited(preloadRewarded());
+        ad.dispose().ignore();
+        tracker.completeFailed();
+        if (!_disposed) unawaited(preloadRewarded());
         return false;
       }
-      return completer.future;
+      return tracker.future;
     }
 
     // Fallback: load on-demand if not preloaded (with existing 45s timeout & modal spinner).
-    final completer = Completer<bool>();
+    final tracker = _trackPresentation(isRewarded: true);
     var expired = false;
     var adShown = false;
     unawaited(
@@ -294,45 +416,68 @@ class AdMobGateway implements AdGateway {
         request: const AdRequest(),
         rewardedAdLoadCallback: RewardedAdLoadCallback(
           onAdLoaded: (ad) {
-            if (expired) {
-              unawaited(ad.dispose());
+            if (expired || _disposed) {
+              ad.dispose().ignore();
+              tracker.completeFailed();
               return;
             }
             ad.fullScreenContentCallback = FullScreenContentCallback(
-              onAdDismissedFullScreenContent: (ad) {
-                ad.dispose();
-                if (!completer.isCompleted) completer.complete(false);
-                unawaited(preloadRewarded());
+              onAdShowedFullScreenContent: (_) => tracker.markShowed(),
+              onAdDismissedFullScreenContent: (dismissedAd) {
+                dismissedAd.dispose().ignore();
+                tracker.completeOnDismiss();
+                if (!_disposed) unawaited(preloadRewarded());
               },
-              onAdFailedToShowFullScreenContent: (ad, error) {
-                ad.dispose();
-                if (!completer.isCompleted) completer.complete(false);
-                unawaited(preloadRewarded());
+              onAdFailedToShowFullScreenContent: (failedAd, error) {
+                failedAd.dispose().ignore();
+                tracker.completeFailed();
+                if (!_disposed) unawaited(preloadRewarded());
               },
             );
             adShown = true;
-            ad.show(
-              onUserEarnedReward: (ad, reward) {
-                if (!completer.isCompleted) completer.complete(true);
-              },
-            );
+            try {
+              unawaited(
+                ad
+                    .show(
+                      onUserEarnedReward: (ad, reward) {
+                        tracker.markEarned();
+                      },
+                    )
+                    .catchError((Object e, StackTrace st) {
+                  debugPrint('[AdMobGateway] on-demand rewarded show threw ($e)');
+                  ad.dispose().ignore();
+                  tracker.completeFailed();
+                  if (!_disposed) unawaited(preloadRewarded());
+                }),
+              );
+            } catch (e) {
+              debugPrint('[AdMobGateway] on-demand rewarded show threw ($e)');
+              ad.dispose().ignore();
+              tracker.completeFailed();
+              if (!_disposed) unawaited(preloadRewarded());
+            }
           },
           onAdFailedToLoad: (error) {
-            if (!completer.isCompleted) completer.complete(false);
-            unawaited(preloadRewarded());
+            tracker.completeFailed();
+            if (!_disposed) unawaited(preloadRewarded());
           },
         ),
-      ),
+      ).catchError((Object e, StackTrace st) {
+        debugPrint('[AdMobGateway] on-demand rewarded load threw ($e)');
+        tracker.completeFailed();
+        if (!_disposed) unawaited(preloadRewarded());
+      }),
     );
-    return completer.future.timeout(
+    return tracker.future.timeout(
       const Duration(seconds: 45),
       onTimeout: () async {
         // Load phase exceeded 45s: report unavailable and dispose
         // any late load. Once showing, playback completion is safe:
-        // wait for the reward/dismiss callbacks instead of failing
-        // a reward the user is in the middle of earning.
-        if (adShown) return completer.future;
+        // wait for the dismiss callback instead of failing a reward
+        // the user is in the middle of earning.
+        if (adShown && !_disposed) return tracker.future;
         expired = true;
+        tracker.completeFailed();
         return false;
       },
     );

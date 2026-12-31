@@ -69,6 +69,9 @@ class HubScreen extends StatelessWidget {
         final state = controller.state;
         final theme = opticById(controller.effectiveThemeId);
         final clearance = state.clearanceInfo;
+        final dailyAvailable = controller.dailyAvailable;
+        final dailyClaimedBlocked =
+            caseMode == CaseMode.dailyCase && !dailyAvailable;
         final crateClaimed = state.lastCrateClaim ==
             DateTime.now().toUtc().toIso8601String().substring(0, 10);
         final envelopeAsset =
@@ -168,17 +171,20 @@ class HubScreen extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: AppSpacing.s48),
-                      // Daily Case: tapping starts a tagged run immediately.
+                      // Daily Case: tapping starts a tagged run immediately
+                      // while today's case is still available; once claimed,
+                      // re-entry is disabled so rewards cannot be farmed.
                       InkWell(
                         borderRadius: BorderRadius.circular(12),
-                        onTap: () {
-                          controller.audioGateway.playSfx(AudioCue.click);
-                          controller.triggerHapticLight();
-                          onCaseModeChanged?.call(CaseMode.dailyCase);
-                          onStartRun(
-                              mode: CaseMode.dailyCase,
-                              isCaseRun: controller.dailyAvailable);
-                        },
+                        onTap: dailyAvailable
+                            ? () {
+                                controller.audioGateway.playSfx(AudioCue.click);
+                                controller.triggerHapticLight();
+                                onCaseModeChanged?.call(CaseMode.dailyCase);
+                                onStartRun(
+                                    mode: CaseMode.dailyCase, isCaseRun: true);
+                              }
+                            : null,
                         child: Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(AppSpacing.s16),
@@ -266,16 +272,23 @@ class HubScreen extends StatelessWidget {
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton(
-                          onPressed: () {
-                            controller.audioGateway.playSfx(AudioCue.click);
-                            controller.triggerHapticLight();
-                            onStartRun(
-                                mode: caseMode,
-                                isCaseRun: caseMode == CaseMode.dailyCase
-                                    ? controller.dailyAvailable
-                                    : false);
-                          },
-                          child: const Text('ENTER THE TUNNEL  ▶'),
+                          onPressed: dailyClaimedBlocked
+                              ? null
+                              : () {
+                                  controller.audioGateway
+                                      .playSfx(AudioCue.click);
+                                  controller.triggerHapticLight();
+                                  onStartRun(
+                                      mode: caseMode,
+                                      isCaseRun:
+                                          caseMode == CaseMode.dailyCase &&
+                                              dailyAvailable);
+                                },
+                          child: Text(
+                            dailyClaimedBlocked
+                                ? 'DAILY CASE CLAIMED'
+                                : 'ENTER THE TUNNEL  ▶',
+                          ),
                         ),
                       ),
                       const SizedBox(height: AppSpacing.s12),
