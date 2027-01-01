@@ -1,7 +1,7 @@
 name: second_witness
 description: The 2-Second Witness — 2-second memory-speed tunnel runner with five case modes.
 publish_to: none
-version: 4.0.0+401
+version: 4.0.0+402
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
