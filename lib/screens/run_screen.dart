@@ -258,13 +258,6 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// never un-freeze each other's round: each owner resumes only what it
   /// paused (see [_resumeAfterLifecyclePause]).
   bool _lifecyclePaused = false;
-  /// When the freeze started, so the away window can be discounted from
-  /// response-time stats and the input-buffer window on return.
-  DateTime? _lifecyclePausedAt;
-  /// [_runToken] captured at freeze time. Reconciled with [_runToken] on
-  /// resume and phase transitions (H-06) so a round started after a
-  /// rewarded ad or modal can never remain frozen on a stale token.
-  int _lifecycleToken = 0;
 
   /// Completed when [_resumeAfterLifecyclePause] (or [dispose]) runs so
   /// post-ad transitions (Debrief / GiftSheet / Replay) never present
@@ -277,11 +270,47 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// separate from [_exitConfirming] and [_lifecyclePaused] so each pause
   /// owner releases only its own freeze.
   bool _routeCovered = false;
-  DateTime? _routeCoveredAt;
-  int _routeCoveredToken = 0;
+
+  /// True once focus loss freezes an active round; cleared only when the
+  /// player taps RESUME (or the run ends/exits), so returning from OS
+  /// focus loss keeps the PAUSED overlay up instead of auto-resuming.
+  bool _explicitlyPaused = false;
+  bool _resumeTapGuarded = false;
+  Timer? _resumeTapGuardTimer;
+  DateTime? _pauseOwnerStartedAt;
+  int _pauseOwnerToken = 0;
 
   bool get _hasPauseOwner =>
-      _exitConfirming || _lifecyclePaused || _routeCovered;
+      _exitConfirming ||
+      _lifecyclePaused ||
+      _routeCovered ||
+      _explicitlyPaused;
+
+  bool get _isTapLocked =>
+      _inputLocked ||
+      _exitConfirming ||
+      _exited ||
+      _routeCovered ||
+      _lifecyclePaused ||
+      _explicitlyPaused ||
+      _resumeTapGuarded ||
+      _finishing ||
+      _breachCountdownSeconds != null;
+
+  bool get _isInActiveRound {
+    if (_exited || _finishing || _exitConfirming || _routeCovered) {
+      return false;
+    }
+    if (widget.controller.isAdPresenting) return false;
+    if (_isAuditMode) return _activeAuditRound != null;
+    if (_isStroopMode) return _stroopRound != null;
+    if (_isDeadDropMode) return _deadDropSequence.isNotEmpty;
+    if (_breachCountdownSeconds != null) return true;
+    return _activeRound != null &&
+        (_engine.state == RunState.showing ||
+            _engine.state == RunState.question ||
+            _engine.state == RunState.feedback);
+  }
 
   /// Registered in [initState], disposed with the screen. `AppLifecycleListener`
   /// rather than a raw `WidgetsBindingObserver`: it owns the observer
@@ -569,6 +598,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// Drop every pending round timer for good (exit / dispose).
   void _cancelRunTimers() {
     _timersPaused = false;
+    _resumeTapGuardTimer?.cancel();
+    _resumeTapGuardTimer = null;
+    _resumeTapGuarded = false;
     _clearPendingWaits();
     _lockBarController.stop();
     _lockBarController.value = 0;
@@ -582,6 +614,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
+  void _markPauseOwnerEntered() {
+    if (_pauseOwnerStartedAt == null) {
+      _pauseOwnerStartedAt = DateTime.now();
+      _pauseOwnerToken = _runToken;
+    }
+  }
+
   /// Enforce the invariant `_timersPaused == _hasPauseOwner` whenever
   /// starting a phase/run or releasing a pause owner, and reconcile
   /// lifecycle/route tokens to the current [_runToken] once all pause
@@ -589,10 +628,19 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   void _reconcileTimerPauseState() {
     if (_exited || _finishing) return;
     if (_hasPauseOwner) {
+      _markPauseOwnerEntered();
       _pauseRunTimers();
     } else {
-      _lifecycleToken = _runToken;
-      _routeCoveredToken = _runToken;
+      final startedAt = _pauseOwnerStartedAt;
+      _pauseOwnerStartedAt = null;
+      if (startedAt != null && _pauseOwnerToken == _runToken) {
+        // The away/paused window is not thinking time: shift the
+        // response-time anchor once all pause owners clear.
+        final away = DateTime.now().difference(startedAt);
+        final shownAt = _questionShownAt;
+        if (shownAt != null) _questionShownAt = shownAt.add(away);
+      }
+      _pauseOwnerToken = _runToken;
       _resumeRunTimers();
     }
   }
@@ -617,48 +665,62 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   // --- OS lifecycle: freeze the round, never the score ---------------
-  /// Freeze every phase wait (memorize, answer window, feedback, recall)
-  /// the moment the app leaves the foreground. Track [_lifecyclePaused]
-  /// even during [_finishing] so post-ad debrief/gift/replay flows know
-  /// when a fullscreen ad still covers the Flutter Activity (H-06).
+  /// Freeze every phase wait (memorize, answer window, feedback, recall,
+  /// or post-breach countdown) the moment the app leaves the foreground
+  /// or loses focus (`inactive`, `hidden`, `paused`, `detached`).
+  /// Track [_lifecyclePaused] even during [_finishing] so post-ad
+  /// debrief/gift/replay flows know when a fullscreen ad still covers
+  /// the Flutter Activity (H-06).
   void _pauseForLifecycle() {
     if (_exited) return;
-    if (!_lifecyclePaused) {
-      _lifecyclePaused = true;
-      _lifecyclePausedAt = DateTime.now();
-      _lifecycleToken = _runToken;
+    _lifecyclePaused = true;
+    if (_finishing || _exitConfirming || widget.controller.isAdPresenting) {
+      if (!_finishing) _reconcileTimerPauseState();
+      return;
     }
-    if (_finishing) return;
-    _pauseRunTimers();
+    if (_isInActiveRound && !_explicitlyPaused) {
+      _explicitlyPaused = true;
+      _resumeTapGuardTimer?.cancel();
+      _resumeTapGuardTimer = null;
+      _resumeTapGuarded = false;
+    }
+    _reconcileTimerPauseState();
     if (mounted) setState(() {});
-    debugPrint('[RunScreen] lifecycle freeze (timers paused)');
+    debugPrint(
+        '[RunScreen] lifecycle freeze (timers paused, explicitPaused=$_explicitlyPaused)');
   }
 
-  /// Un-freeze on return, reconciling [_lifecycleToken] with [_runToken]
-  /// and unblocking any post-ad foreground waiter (H-06). Each pause
-  /// owner resumes timers only once all owners clear.
+  /// Clear [_lifecyclePaused] on return and unblock any post-ad foreground
+  /// waiter (H-06). If [_explicitlyPaused] was armed by active-round
+  /// focus loss, keep timers frozen and keep the PAUSED overlay visible
+  /// until the player taps RESUME.
   void _resumeAfterLifecyclePause() {
     final wasPaused = _lifecyclePaused;
     _lifecyclePaused = false;
-    final pausedAt = _lifecyclePausedAt;
-    _lifecyclePausedAt = null;
     _completeForegroundWaiter();
-    if (wasPaused &&
-        !_finishing &&
-        pausedAt != null &&
-        _lifecycleToken == _runToken) {
-      // The away window is not thinking time: shift the response-time
-      // anchor so it is never billed as a slow response.
-      final away = DateTime.now().difference(pausedAt);
-      final shownAt = _questionShownAt;
-      if (shownAt != null) _questionShownAt = shownAt.add(away);
-    }
-    _lifecycleToken = _runToken;
-    if (mounted && !_finishing) setState(() {});
     _reconcileTimerPauseState();
+    if (mounted && !_finishing) setState(() {});
     if (wasPaused && !_exited && !_finishing && !_hasPauseOwner) {
       debugPrint('[RunScreen] lifecycle resume (timers unpaused)');
     }
+  }
+
+  /// Dismiss the PAUSED overlay, restore round timers without counting
+  /// the paused duration, and arm a ~350 ms post-resume tap guard so
+  /// tapping RESUME or dismissing a banner never registers as a guess.
+  void _onExplicitResume() {
+    if (!_explicitlyPaused || _exited || _finishing) return;
+    _explicitlyPaused = false;
+    _resumeTapGuardTimer?.cancel();
+    _resumeTapGuarded = true;
+    _resumeTapGuardTimer = Timer(const Duration(milliseconds: 350), () {
+      _resumeTapGuardTimer = null;
+      if (!mounted || _exited) return;
+      setState(() => _resumeTapGuarded = false);
+    });
+    _reconcileTimerPauseState();
+    if (mounted && !_finishing) setState(() {});
+    debugPrint('[RunScreen] explicit resume tapped (tap guard armed for 350ms)');
   }
 
   /// Freeze every phase wait when another route covers this RunScreen
@@ -667,35 +729,19 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// never inherit a stale [_timersPaused] flag (H-06).
   void _pauseForRouteCovered() {
     if (_exited) return;
-    if (!_routeCovered) {
-      _routeCovered = true;
-      _routeCoveredAt = DateTime.now();
-      _routeCoveredToken = _runToken;
-    }
+    _routeCovered = true;
     if (_finishing) return;
-    _pauseRunTimers();
+    _reconcileTimerPauseState();
     debugPrint('[RunScreen] route covered (timers paused)');
   }
 
   /// Un-freeze when this RunScreen becomes the current route again,
-  /// reconciling [_routeCoveredToken] and timers once all pause owners
-  /// clear (H-06).
+  /// reconciling pause state once all pause owners clear (H-06).
   void _resumeAfterRouteCovered() {
     final wasCovered = _routeCovered;
     _routeCovered = false;
-    final coveredAt = _routeCoveredAt;
-    _routeCoveredAt = null;
-    if (wasCovered &&
-        !_finishing &&
-        coveredAt != null &&
-        !_lifecyclePaused &&
-        _routeCoveredToken == _runToken) {
-      final away = DateTime.now().difference(coveredAt);
-      final shownAt = _questionShownAt;
-      if (shownAt != null) _questionShownAt = shownAt.add(away);
-    }
-    _routeCoveredToken = _runToken;
     _reconcileTimerPauseState();
+    if (mounted && !_finishing) setState(() {});
     if (wasCovered && !_exited && !_finishing && !_hasPauseOwner) {
       debugPrint('[RunScreen] route uncovered (timers unpaused)');
     }
@@ -887,14 +933,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleAuditPick(Attribute attribute, {required int roundId}) {
-    if (_inputLocked ||
-        _exitConfirming ||
-        _exited ||
-        _routeCovered ||
-        _lifecyclePaused ||
-        _finishing) {
-      return;
-    }
+    if (_isTapLocked) return;
     final active = _activeAuditRound;
     if (active == null || active.roundId != roundId) return;
     if (_auditPhase == _AuditPhase.question) {
@@ -904,7 +943,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   Future<void> _onAuditAnswer(Attribute? picked, {required int roundId}) async {
     final active = _activeAuditRound;
-    if (_inputLocked ||
+    final isTimeout = picked == null;
+    if ((isTimeout && (_inputLocked || _hasPauseOwner)) ||
+        (!isTimeout && _isTapLocked) ||
         active == null ||
         active.roundId != roundId ||
         _auditPhase != _AuditPhase.question ||
@@ -918,7 +959,6 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     final token = ++_runToken;
     _clearPendingWaits();
     final round = active.round;
-    final isTimeout = picked == null;
     final correct = !isTimeout && picked == active.expectedAnswer;
     widget.controller.audioGateway.playSfx(
       correct ? AudioCue.correct : AudioCue.wrong,
@@ -1053,14 +1093,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleStroopPick(StimulusColor color) {
-    if (_inputLocked ||
-        _exitConfirming ||
-        _exited ||
-        _routeCovered ||
-        _lifecyclePaused ||
-        _finishing) {
-      return;
-    }
+    if (_isTapLocked) return;
     if (_stroopPhase == _StroopPhase.question) {
       _onStroopAnswer(color, roundId: _stroopRoundId);
     }
@@ -1071,7 +1104,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     required int roundId,
   }) async {
     final round = _stroopRound;
-    if (_inputLocked ||
+    final isTimeout = picked == null;
+    if ((isTimeout && (_inputLocked || _hasPauseOwner)) ||
+        (!isTimeout && _isTapLocked) ||
         round == null ||
         _stroopRoundId != roundId ||
         _stroopPhase != _StroopPhase.question ||
@@ -1084,7 +1119,6 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _inputLocked = true;
     final token = ++_runToken;
     _clearPendingWaits();
-    final isTimeout = picked == null;
     final correct = !isTimeout && round.isCorrectPick(picked);
     widget.controller.audioGateway.playSfx(
       correct ? AudioCue.correct : AudioCue.wrong,
@@ -1268,14 +1302,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   void _handleDeadDropPad(int index) {
-    if (_inputLocked ||
-        _exitConfirming ||
-        _exited ||
-        _routeCovered ||
-        _lifecyclePaused ||
-        _finishing) {
-      return;
-    }
+    if (_isTapLocked) return;
     if (_deadDropPhase != _DeadDropPhase.recall ||
         _deadDropProgress >= _deadDropSequence.length) {
       return;
@@ -1302,7 +1329,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     bool timedOut = false,
     required int roundId,
   }) async {
-    if (_inputLocked ||
+    if ((timedOut && (_inputLocked || _hasPauseOwner)) ||
+        (!timedOut && _isTapLocked) ||
         _deadDropRoundId != roundId ||
         _deadDropPhase != _DeadDropPhase.recall ||
         _exited ||
@@ -1441,7 +1469,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   Future<void> _onAnswer(int choiceIndex, {required int roundId}) async {
     final active = _activeRound;
-    if (_inputLocked ||
+    final isTimeout = choiceIndex < 0;
+    if ((isTimeout && (_inputLocked || _hasPauseOwner)) ||
+        (!isTimeout && _isTapLocked) ||
         active == null ||
         active.roundId != roundId ||
         _engine.state != RunState.question ||
@@ -1454,7 +1484,6 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _inputLocked = true;
     final token = ++_runToken;
     _clearPendingWaits();
-    final isTimeout = choiceIndex < 0;
     final answerRound = active.round;
     final shownAt = _questionShownAt;
     _questionShownAt = null;
@@ -1552,6 +1581,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     if (_finishing) return;
     _finishing = true;
     _inputLocked = true;
+    _explicitlyPaused = false;
+    _resumeTapGuardTimer?.cancel();
+    _resumeTapGuardTimer = null;
+    _resumeTapGuarded = false;
+    _pauseOwnerStartedAt = null;
     _breachCountdownSeconds = null;
     final result = _isAuditMode
         ? _auditResult()
@@ -1752,7 +1786,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       // answer-window / feedback timers stop, so no heart can be lost
       // behind the dialog. The rebuild keeps the run frame in sync
       // while the modal is on screen.
-      _pauseRunTimers();
+      _reconcileTimerPauseState();
       setState(() {});
       final confirmed = await showExitConfirmDialog(
         context,
@@ -1764,10 +1798,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       if (!confirmed) {
         // STAY: continue exactly where the round was paused (the time
         // spent in the dialog never counts against the player), once no
-        // other pause owner (lifecycle / route coverage) remains active.
-        if (!_hasPauseOwner) {
-          _resumeRunTimers();
-        }
+        // other pause owner (lifecycle / route coverage / explicit pause)
+        // remains active.
+        _reconcileTimerPauseState();
         setState(() {});
         return;
       }
@@ -1810,6 +1843,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     if (_exited) return;
     _exited = true;
     _inputLocked = true;
+    _explicitlyPaused = false;
+    _pauseOwnerStartedAt = null;
     _breachCountdownSeconds = null;
     _runToken++; // late callbacks from the dying round die here
     _cancelRunTimers();
@@ -1867,6 +1902,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _maxDepthSeenThisRun = 1;
     _breachCountdownSeconds = null;
     _inputLocked = true;
+    _explicitlyPaused = false;
+    _resumeTapGuardTimer?.cancel();
+    _resumeTapGuardTimer = null;
+    _resumeTapGuarded = false;
+    _pauseOwnerStartedAt = null;
     _activeRound = null;
     _bannerTimer?.cancel();
     _bannerText = null;
@@ -1924,15 +1964,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// Grid taps: accepted only for the currently stamped round while in
   /// the unlocked question phase (no cross-round buffered auto-grading).
   void _handlePick(int index, {required int roundId}) {
-    if (_inputLocked ||
-        _exitConfirming ||
-        _exited ||
-        _routeCovered ||
-        _lifecyclePaused ||
-        _finishing ||
-        _breachCountdownSeconds != null) {
-      return;
-    }
+    if (_isTapLocked) return;
     final active = _activeRound;
     if (active == null || active.roundId != roundId) return;
     if (_engine.state != RunState.question) return;
@@ -2061,6 +2093,14 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       if (nearBest) 'PB CHASE ★',
     ].join(' · ');
 
+    final showPausedOverlay = _explicitlyPaused &&
+        !_exited &&
+        !_finishing &&
+        !_exitConfirming &&
+        !_routeCovered &&
+        !widget.controller.isAdPresenting &&
+        (_isUiLayerMode || _engine.state != RunState.breach);
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -2074,8 +2114,10 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         body: Stack(
           children: [
             TickerMode(
-              enabled:
-                  !_routeCovered && !_lifecyclePaused && TickerMode.of(context),
+              enabled: !_routeCovered &&
+                  !_lifecyclePaused &&
+                  !_explicitlyPaused &&
+                  TickerMode.of(context),
               child: TunnelBackground(
                 state: _tunnelState,
                 speedFactor: speedFactor,
@@ -2518,7 +2560,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     selected: _selectedChoice,
                                     enabled:
                                         _engine.state == RunState.question &&
-                                            !_inputLocked,
+                                            !_isTapLocked,
+                                    revealed:
+                                        _engine.state == RunState.feedback,
                                     maxHeight: deckHeight,
                                     onPick: (index) => _handlePick(index,
                                         roundId: activeRound.roundId),
@@ -2535,7 +2579,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     selectedIndex: _auditSelectedIndex,
                                     enabled:
                                         _auditPhase == _AuditPhase.question &&
-                                            !_inputLocked,
+                                            !_isTapLocked,
                                     revealed:
                                         _auditPhase == _AuditPhase.feedback,
                                     maxHeight: deckHeight,
@@ -2554,7 +2598,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     selected: _stroopSelected,
                                     enabled:
                                         _stroopPhase == _StroopPhase.question &&
-                                            !_inputLocked,
+                                            !_isTapLocked,
                                     revealed: _stroopPhase ==
                                         _StroopPhase.feedback,
                                     maxHeight: deckHeight,
@@ -2567,7 +2611,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     flashIndex: _deadDropFlashIndex,
                                     recall:
                                         _deadDropPhase == _DeadDropPhase.recall &&
-                                            !_inputLocked,
+                                            !_isTapLocked,
                                     maxHeight: deckHeight,
                                     onPad: _handleDeadDropPad,
                                   ),
@@ -2611,7 +2655,89 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                   ),
                 ),
               ),
+            if (showPausedOverlay)
+              Positioned.fill(
+                child: _PausedOverlay(
+                  onResume: _onExplicitResume,
+                  onExit: _onExit,
+                ),
+              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Lightweight overlay shown when OS focus loss pauses an active round.
+/// Holds the round clock frozen until the player taps RESUME (or EXIT).
+class _PausedOverlay extends StatelessWidget {
+  final VoidCallback onResume;
+  final VoidCallback onExit;
+
+  const _PausedOverlay({
+    required this.onResume,
+    required this.onExit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      label: 'Run paused',
+      child: Material(
+        key: const ValueKey('run-paused-overlay'),
+        color: AppColors.canvas.withValues(alpha: 0.90),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(AppSpacing.s24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
+                child: Container(
+                  padding: const EdgeInsets.all(AppSpacing.s24),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: AppColors.hairline),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'PAUSED',
+                        style: Theme.of(context).textTheme.headlineLarge,
+                      ),
+                      const SizedBox(height: AppSpacing.s12),
+                      Text(
+                        'Witness feed held. Tap RESUME when ready.',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: AppSpacing.s24),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: AppSpacing.s8,
+                        runSpacing: AppSpacing.s8,
+                        children: [
+                          TextButton(
+                            key: const ValueKey('run-paused-exit'),
+                            onPressed: onExit,
+                            child: const Text('EXIT'),
+                          ),
+                          FilledButton(
+                            key: const ValueKey('run-paused-resume'),
+                            onPressed: onResume,
+                            child: const Text('RESUME'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -2768,6 +2894,7 @@ class _ChoiceGrid extends StatelessWidget {
   final _StampedRound stamped;
   final int? selected;
   final bool enabled;
+  final bool revealed;
 
   /// Vertical budget from the answer deck; cells stretch to fill it
   /// (clamped) so the deck reads as anchored. Null = legacy ratio.
@@ -2779,6 +2906,7 @@ class _ChoiceGrid extends StatelessWidget {
     required this.stamped,
     required this.selected,
     required this.enabled,
+    required this.revealed,
     this.maxHeight,
     required this.onPick,
   });
@@ -2813,8 +2941,8 @@ class _ChoiceGrid extends StatelessWidget {
       itemBuilder: (context, index) {
         final choice = choices[index];
         final isSelected = selected == index;
-        final showCorrect = !enabled && index == stamped.expectedAnswer;
-        final showWrong = !enabled && isSelected && !showCorrect;
+        final showCorrect = revealed && index == stamped.expectedAnswer;
+        final showWrong = revealed && isSelected && !showCorrect;
         return Semantics(
           container: true,
           button: true,
