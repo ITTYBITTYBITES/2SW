@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +29,7 @@ import '../services/analytics_service.dart';
 import '../services/audio_service.dart' as live_audio;
 import '../services/billing_service.dart' as live_billing;
 import '../services/leaderboard_service.dart' as live_lb;
+import '../services/storage_service.dart';
 import '../services/web_storage.dart';
 
 class AppController extends ChangeNotifier {
@@ -53,8 +55,36 @@ class AppController extends ChangeNotifier {
   final AudioGateway audioGateway =
   kIsWeb ? NoOpAudioGateway() : live_audio.LiveAudioGateway();
 
-  final PackEngine _packEngine = PackEngine(catalog: RosterCatalog.starter);
+  final PackEngine _packEngine =
+      PackEngine(catalog: RosterCatalog.starter, rng: math.Random(42));
   StorageService? _storage;
+
+  // H-07: FIFO persistence queue + monotonic save generation so concurrent
+  // `_save()` / metadata writes never overlap or overwrite newer state.
+  Future<void> _writeQueue = Future<void>.value();
+  int _saveGeneration = 0;
+  int _persistedGeneration = 0;
+
+  // Startup billing gate: Play Billing's purchaseStream is subscribed during
+  // `load()` before storage finishes loading; buffer any early confirmations
+  // until `_storage` and `loadGameState` complete so they never race startup.
+  bool _storageReady = false;
+  final Set<String> _pendingConfirmedPurchases = {};
+  final Set<String> _pendingRestoredPurchases = {};
+
+  /// Test-only hook to attach a custom or atomic [StorageService] without
+  /// going through platform plugins in [load].
+  @visibleForTesting
+  set testStorage(StorageService? storage) {
+    _storage = storage;
+    _saveGeneration = 0;
+    _persistedGeneration = 0;
+  }
+
+  /// Wait for every currently queued state and metadata write to finish.
+  @visibleForTesting
+  Future<void> flushPendingSaves() => _writeQueue;
+
   static const String _avatarKey = 'avatar_id.txt';
   String _avatarId = 'op_01';
   static const String _callsignKey = 'callsign_changed_day.txt';
@@ -95,13 +125,22 @@ class AppController extends ChangeNotifier {
 
   Future<void> load() async {
     // Wire Play purchase confirmations into state BEFORE initialize()
-    // subscribes to purchaseStream, so no confirmed purchase is lost.
+    // subscribes to purchaseStream, so no confirmed purchase is lost,
+    // while buffering any early events until storage & loadGameState finish.
     final liveBilling = billingGateway;
     if (liveBilling is live_billing.PlayBillingGateway) {
       liveBilling.onPurchaseConfirmed = (productId) {
+        if (!_storageReady) {
+          _pendingConfirmedPurchases.add(productId);
+          return;
+        }
         unawaited(_applyConfirmedPurchase(productId));
       };
       liveBilling.onPurchasesRestored = (productIds) {
+        if (!_storageReady) {
+          _pendingRestoredPurchases.addAll(productIds);
+          return;
+        }
         unawaited(_applyConfirmedRestore(productIds));
       };
     }
@@ -135,13 +174,14 @@ class AppController extends ChangeNotifier {
     }
     try {
       if (kIsWeb) {
-        // localStorage-backed web storage (conditional import; the
-        // factory falls back to MemoryStorageService if localStorage
-        // is unavailable, so web launch never bricks).
-        _storage = createWebStorage();
+        // localStorage-backed web storage wrapped with FIFO write
+        // serialization and `.bak` recovery (H-07).
+        _storage = SerializedStorageService(createWebStorage());
       } else {
         final dir = await getApplicationDocumentsDirectory();
-        _storage = FileStorageService(dir.path);
+        // H-07: Atomic temp-file + `.bak` storage so mid-flush crashes or
+        // corrupt reads recover the last-good save instead of wiping state.
+        _storage = AtomicFileStorageService(dir.path);
         // One-time tolerant legacy import (docs/04 §7).
         final legacy = FileStorageService(dir.path);
         // FileStorageService has no raw read by path other than key; the
@@ -151,7 +191,7 @@ class AppController extends ChangeNotifier {
           final merged = importLegacyProgressCfg(raw, base: const GameState());
           if (merged != null) {
             _state = merged;
-            await _storage!.write(gameStateKey, _state.encode());
+            await _persistStateQueued();
             try {
               final legacyFile = File('${dir.path}/progress.cfg');
               if (await legacyFile.exists()) {
@@ -184,13 +224,32 @@ class AppController extends ChangeNotifier {
       if (storedDailyPack != null && storedDailyPack.trim().isNotEmpty) {
         _dailyPackDay = storedDailyPack.trim();
       }
+      _trialDays.clear();
       final storedTrialDays = await _storage!.read(_trialDaysKey);
       if (storedTrialDays != null && storedTrialDays.trim().isNotEmpty) {
+        final now = DateTime.now();
+        final today = utcDayKey(now);
+        var pruned = false;
         for (final part in storedTrialDays.split(',')) {
           final kv = part.split('=');
-          if (kv.length == 2 && kv[0].isNotEmpty) {
-            _trialDays[kv[0].trim()] = kv[1].trim();
+          if (kv.length == 2) {
+            final themeId = kv[0].trim();
+            final day = kv[1].trim();
+            if (themeId.isNotEmpty &&
+                (day == today || _state.isTrialActiveFor(themeId, now))) {
+              _trialDays[themeId] = day;
+              continue;
+            }
           }
+          if (part.trim().isNotEmpty) {
+            pruned = true;
+          }
+        }
+        if (pruned) {
+          await _writeMetadata(
+            _trialDaysKey,
+            _trialDays.entries.map((e) => '${e.key}=${e.value}').join(','),
+          );
         }
       }
       // Welcome gift (docs/03 §4): first launch +100 XP and the
@@ -204,7 +263,7 @@ class AppController extends ChangeNotifier {
           activeFrameId: 'first_witness',
           claimedMilestoneIds: claimed,
         );
-        await _storage!.write(gameStateKey, _state.encode());
+        await _persistStateQueued();
       }
       final logsRaw = await _storage?.read(_unlockedLogsKey);
       if (logsRaw != null && logsRaw.trim().isNotEmpty) {
@@ -228,9 +287,25 @@ class AppController extends ChangeNotifier {
       // this session and surface a non-fatal notice.
       debugPrint('[LoadGameState FAILED] $e\n$st');
       _state = const GameState();
-      _storage ??= MemoryStorageService();
+      _storage ??= SerializedStorageService(MemoryStorageService());
       _startupNotice ??=
       'Saved progress could not be loaded. Starting fresh this session.';
+    }
+    // Storage & initial GameState are now authoritative: open the billing
+    // callback gate and drain any purchases/restores received mid-load
+    // before theme-eligibility reversion runs.
+    _storageReady = true;
+    if (_pendingConfirmedPurchases.isNotEmpty) {
+      final buffered = List<String>.of(_pendingConfirmedPurchases);
+      _pendingConfirmedPurchases.clear();
+      for (final productId in buffered) {
+        await _applyConfirmedPurchase(productId);
+      }
+    }
+    if (_pendingRestoredPurchases.isNotEmpty) {
+      final buffered = List<String>.of(_pendingRestoredPurchases);
+      _pendingRestoredPurchases.clear();
+      await _applyConfirmedRestore(buffered);
     }
     // Expired trial/season themes revert to the owned default (volt).
     _revertIneligibleTheme();
@@ -299,18 +374,62 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
-  /// Persist + notify. A failed write (disk full, revoked storage,
-  /// transient platform error) is logged instead of escaping as an
-  /// unhandled async error: every caller fires this unawaited or
-  /// without a try/catch, and a save failure must never take the UI
-  /// down mid-flow. The in-memory state is already authoritative for
-  /// the session.
+  Future<void> _enqueueWrite(Future<void> Function() task) {
+    final next = _writeQueue.then((_) => task());
+    // Never poison the queue if one storage write fails.
+    _writeQueue = next.catchError((Object _, StackTrace __) {});
+    return next;
+  }
+
+  /// Serialize a non-state metadata write onto the same FIFO queue as
+  /// [_save] so concurrent persistence calls never interleave (H-07).
+  Future<void> _writeMetadata(String key, String value) {
+    final storage = _storage;
+    if (storage == null) return Future<void>.value();
+    return _enqueueWrite(() async {
+      try {
+        await storage.write(key, value);
+      } catch (e, st) {
+        debugPrint('[Save] metadata write failed for "$key": $e\n$st');
+      }
+    });
+  }
+
+  /// Internal queued write of the current authoritative [_state] without
+  /// calling `notifyListeners()` (shared by [_save] and `load()` startup
+  /// writes so 100% of `game_state.json` persistence flows through
+  /// [_writeQueue] and monotonic [_saveGeneration]).
+  Future<void> _persistStateQueued() {
+    final targetGen = ++_saveGeneration;
+    return _enqueueWrite(() async {
+      final storage = _storage;
+      if (storage == null) return;
+      if (_persistedGeneration >= targetGen) return;
+      final flushGen = _saveGeneration;
+      final encoded = _state.encode();
+      try {
+        await storage.write(gameStateKey, encoded);
+        if (flushGen > _persistedGeneration) {
+          _persistedGeneration = flushGen;
+        }
+      } catch (e, st) {
+        debugPrint('[Save] state write failed: $e\n$st');
+      }
+    });
+  }
+
+  /// Persist + notify, serialized via [_writeQueue] (H-07).
+  ///
+  /// Captures the latest authoritative [_state] when the queued slot runs
+  /// and coalesces superseded requests via monotonic [_saveGeneration], so
+  /// an earlier slow write can never clobber a newer mutation. A failed
+  /// write (disk full, revoked storage, transient platform error) is logged
+  /// instead of escaping as an unhandled async error: every caller fires
+  /// this unawaited or without a try/catch, and a save failure must never
+  /// take the UI down mid-flow. The in-memory state is already
+  /// authoritative for the session.
   Future<void> _save() async {
-    try {
-      await _storage?.write(gameStateKey, _state.encode());
-    } catch (e, st) {
-      debugPrint('[Save] state write failed: $e\n$st');
-    }
+    await _persistStateQueued();
     notifyListeners();
   }
 
@@ -324,7 +443,7 @@ class AppController extends ChangeNotifier {
     final today = utcDayKey(DateTime.now());
     _state = _state.copyWith(callsign: trimmed);
     _callsignChangedDay = today;
-    await _storage?.write(_callsignKey, today);
+    await _writeMetadata(_callsignKey, today);
     await _save();
     return true;
   }
@@ -338,7 +457,7 @@ class AppController extends ChangeNotifier {
     final trimmed = avatarId.trim();
     if (trimmed.isEmpty) return;
     _avatarId = trimmed;
-    await _storage?.write(_avatarKey, _avatarId);
+    await _writeMetadata(_avatarKey, _avatarId);
     notifyListeners();
   }
 
@@ -368,6 +487,13 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _pendingConfirmedPurchases.clear();
+    _pendingRestoredPurchases.clear();
+    if (_adDismissalCompleter != null && !_adDismissalCompleter!.isCompleted) {
+      _adDismissalCompleter!.complete();
+    }
+    _adDismissalCompleter = null;
+    _adDuckDepth = 0;
     final gw = audioGateway;
     if (gw is live_audio.LiveAudioGateway) {
       unawaited(gw.dispose());
@@ -404,15 +530,18 @@ class AppController extends ChangeNotifier {
     await _save();
   }
 
-  /// Config for a new RunEngine. Case runs evaluate the daily case.
+  /// Config for a new RunEngine. Case runs evaluate the daily case
+  /// only while today's Daily Case has not yet been claimed.
   ({
   int shields,
   int multiplier,
   double speedOffset,
   bool isCaseRun,
+  bool consumedDailyDouble,
   bool Function(RunSnapshot)? caseCheck
   }) runConfig({required bool isCaseRun}) {
-    final daily = isCaseRun ? todaysCase : null;
+    final effectiveCaseRun = isCaseRun && dailyAvailable;
+    final daily = effectiveCaseRun ? todaysCase : null;
     // Consume the one-shot daily double when a run actually starts
     // with it (this method is called once per run start, including
     // RUN AGAIN replays), so it can never become a permanent 2x.
@@ -427,9 +556,20 @@ class AppController extends ChangeNotifier {
         ? 2
         : 1,
     speedOffset: _state.speedOffset,
-    isCaseRun: isCaseRun,
+    isCaseRun: effectiveCaseRun,
+    consumedDailyDouble: armedDouble,
     caseCheck: daily?.evaluate,
     );
+  }
+
+  /// Refund a one-shot `dailyDoubleNextRun` consumed by [runConfig] ONLY
+  /// when the player exits the run with zero answered attempts (C-02 /
+  /// PR-F hygiene). Runs with >= 1 answer never call this, so the 2x
+  /// boost can never be farmed by abandoning progressed runs.
+  void restoreUnusedDailyDouble() {
+    if (_state.dailyDoubleNextRun) return;
+    _state = _state.copyWith(dailyDoubleNextRun: true);
+    unawaited(_save());
   }
 
   /// Bank a finished run. Returns a gift sheet payload when the run
@@ -438,8 +578,21 @@ class AppController extends ChangeNotifier {
   /// Also grants (docs/02 §6, docs/03 §3-5): per-run Star Beans, milestone XP
   /// (rank-up / depth tier / streak / prestige), comeback + return-streak
   /// cadence rewards, and one ad-punchcard stamp for the day.
-  Future<GiftSheetData?> finishRun(RunResult result,
-      {int bonusCoins = 0}) async {
+  /// Runs with zero attempts ([RunResult.shown] <= 0) are rejected with
+  /// no rewards, no punchcard stamp, no runsCompleted increment, and no
+  /// streak-day credit.
+  ///
+  /// When [countsTowardBestDepth] is false (Audit Δ and Stroop Gauntlet
+  /// fixed-round sprints, H-05), answered counts never overwrite
+  /// `bestDepth`, never trigger fake `newBestDepth` Star Beans or depth
+  /// tier packs/milestones, and never submit sprint counts as tunnel depth.
+  Future<GiftSheetData?> finishRun(
+    RunResult result, {
+    int bonusCoins = 0,
+    bool countsTowardBestDepth = true,
+  }) async {
+    if (result.shown <= 0) return null;
+    final effectiveDepth = countsTowardBestDepth ? result.maxDepth : 0;
     final beforeBestDepth = _state.bestDepth;
     final beforeClearance = _state.clearance.id;
     final beforeBestStreak = _state.bestStreak;
@@ -454,16 +607,20 @@ class AppController extends ChangeNotifier {
     final lastActivity = _lastActivityDay;
     final comeback =
         lastActivity != null && _daysBetween(lastActivity, today) >= 3;
+    // Defense-in-depth (C-01): never grant Daily Case clear rewards more
+    // than once per UTC day even if a stale/crafted RunResult arrives.
+    final effectiveCaseCleared =
+        result.caseCleared && isDailyAvailable(_state.lastDailyClaim, now);
 
     var next = _state.bankRun(
       xpEarned: result.xpEarned,
       correct: result.correct,
       shown: result.shown,
-      maxDepth: result.maxDepth,
+      maxDepth: effectiveDepth,
       runBestStreak: result.bestStreak,
       runDistance: result.distance,
       zeroBlink: result.zeroBlink,
-      caseCleared: result.caseCleared,
+      caseCleared: effectiveCaseCleared,
       now: now,
       attributeOutcomes: result.attributeOutcomes,
     );
@@ -473,10 +630,11 @@ class AppController extends ChangeNotifier {
 
     // Star Beans (docs/02 §6): +10/run, +20 new best depth, +50 case
     // clear, plus any UI-layer burst bonus (Stroop Gauntlet).
-    final newBestDepth = result.maxDepth > beforeBestDepth;
+    final newBestDepth =
+        countsTowardBestDepth && effectiveDepth > beforeBestDepth;
     final coinsGranted = 10 +
         (newBestDepth ? 20 : 0) +
-        (result.caseCleared ? 50 : 0) +
+        (effectiveCaseCleared ? 50 : 0) +
         bonusCoins;
     _state = _state.copyWith(coins: _state.coins + coinsGranted);
 
@@ -492,7 +650,7 @@ class AppController extends ChangeNotifier {
     }
     _state = _state.copyWith(dailyStreakDays: streakDays);
     _lastActivityDay = today;
-    await _storage?.write(_activityKey, today);
+    await _writeMetadata(_activityKey, today);
 
     final claimed = [..._state.claimedMilestoneIds];
     var milestoneXp = 0;
@@ -525,7 +683,9 @@ class AppController extends ChangeNotifier {
     }
 
     // Milestone XP (docs/03 §4), each claimed id granted exactly once.
-    final crossedTiers = _tiersBetween(beforeBestDepth, result.maxDepth);
+    final crossedTiers = countsTowardBestDepth
+        ? _tiersBetween(beforeBestDepth, effectiveDepth)
+        : const <int>[];
     for (final tier in crossedTiers) {
       final id = 'depth_$tier';
       if (!claimed.contains(id)) {
@@ -580,7 +740,7 @@ class AppController extends ChangeNotifier {
       return opened;
     }
 
-    if (result.caseCleared) {
+    if (effectiveCaseCleared) {
       pack = openOne(PackSource.casePack);
     }
     if (crossedTiers.isNotEmpty) {
@@ -601,13 +761,13 @@ class AppController extends ChangeNotifier {
 
     await _save();
     await leaderboardGateway.submitScore(
-      depth: result.maxDepth,
+      depth: effectiveDepth,
       distance: result.distance,
       xp: result.xpEarned,
     );
 
     final rankedUp = _state.clearance.id != beforeClearance;
-    final earnedGift = result.caseCleared ||
+    final earnedGift = effectiveCaseCleared ||
         rankedUp ||
         pack != null ||
         cadenceGranted ||
@@ -627,12 +787,12 @@ class AppController extends ChangeNotifier {
         : RosterCatalog.starter.setCompletion(_state, pack.outfit.operativeId);
 
     return GiftSheetData(
-      title: result.caseCleared
+      title: effectiveCaseCleared
           ? '${todaysCase.id} CLEARED'
           : (rankedUp
           ? '${_state.clearance.name} REACHED'
           : (comeback ? 'WELCOME BACK' : 'PACK EARNED')),
-      subtitle: result.caseCleared
+      subtitle: effectiveCaseCleared
           ? 'Daily case complete. Next run: 2× XP.'
           : (rankedUp
           ? 'Clearance: ${_state.clearance.name} · ${_state.clearanceInfo.division}'
@@ -643,7 +803,7 @@ class AppController extends ChangeNotifier {
           : 'Depth tier reached.'))),
       headerLabel: pack != null ? 'REWARD BRIEFCASE' : 'CLASSIFIED ENVELOPE',
       artworkKey: pack != null ? 'crate_reward' : 'envelope_classified',
-      categoryLabel: result.caseCleared
+      categoryLabel: effectiveCaseCleared
           ? 'DAILY CASE'
           : (pack != null
           ? pack.source.name.toUpperCase()
@@ -651,11 +811,11 @@ class AppController extends ChangeNotifier {
           ? 'COMEBACK'
           : (cadenceGranted ? 'RETURN STREAK' : 'RANK UP'))),
       xpReward:
-      result.xpEarned + (result.caseCleared ? 250 : 0) + milestoneXp,
-      nextRunDoubleArmed: result.caseCleared,
+      result.xpEarned + (effectiveCaseCleared ? 250 : 0) + milestoneXp,
+      nextRunDoubleArmed: effectiveCaseCleared,
       // CASE ACE seal is earned at 7 clears (core stamp rule) — only
       // show it then, not on every case clear.
-      stampName: (result.caseCleared && _state.casesCleared >= 7)
+      stampName: (effectiveCaseCleared && _state.casesCleared >= 7)
           ? 'CASE ACE'
           : (cadenceGranted && streakDays == 3 ? 'RETURNING WITNESS' : null),
       frameName: cadenceGranted && streakDays == 14
@@ -727,17 +887,26 @@ class AppController extends ChangeNotifier {
     return state.copyWith(punchcard: card, coins: coins, ownedOutfitIds: owned);
   }
 
+  bool _doubleXpApplying = false;
+
   /// Returns the punchcard coins landed by this call's stamp
   /// (+200 when the stamp completes the card, else 0) so callers
   /// can surface the bonus instead of granting it silently (F9).
+  /// In-flight guard (H-03): prevents rapid double-taps from crediting
+  /// XP twice while persistence is in flight.
   Future<int> applyDoubleXp(int runXpEarned) async {
-    if (runXpEarned <= 0) return 0;
-    _state = _state.copyWith(xp: _state.xp + runXpEarned);
-    final coinsBeforeStamp = _state.coins;
-    _state = _stampPunchcard(_state);
-    final punchcardCoins = _state.coins - coinsBeforeStamp;
-    await _save();
-    return punchcardCoins;
+    if (_doubleXpApplying || runXpEarned <= 0) return 0;
+    _doubleXpApplying = true;
+    try {
+      _state = _state.copyWith(xp: _state.xp + runXpEarned);
+      final coinsBeforeStamp = _state.coins;
+      _state = _stampPunchcard(_state);
+      final punchcardCoins = _state.coins - coinsBeforeStamp;
+      await _save();
+      return punchcardCoins;
+    } finally {
+      _doubleXpApplying = false;
+    }
   }
 
   bool _crateClaiming = false;
@@ -774,17 +943,77 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Run an ad show with the BGM bed ducked (paused) for its
-  /// duration, resumed afterwards. No-op for non-live gateways
-  /// (web/NoOp). Always restores, even if the show throws.
+  int _adDuckDepth = 0;
+  Completer<void>? _adDismissalCompleter;
+
+  /// Test-only hooks for asserting BGM duck/restore ordering relative to
+  /// fullscreen ad dismissal without a live audioplayers platform channel.
+  @visibleForTesting
+  Future<void> Function()? testDuckBgmForAd;
+
+  @visibleForTesting
+  Future<void> Function()? testRestoreBgmAfterAd;
+
+  /// True while any fullscreen ad guarded by [withBgmDuckedForAd] or an
+  /// [live_ads.AdMobGateway] presentation is still awaiting dismissal.
+  bool get isAdPresenting {
+    if (_adDuckDepth > 0) return true;
+    final ads = adGateway;
+    return ads is live_ads.AdMobGateway && ads.isAdPresenting;
+  }
+
+  /// Resolves once any currently presenting fullscreen ad has dismissed
+  /// and BGM ducking has settled (C-03 / H-06).
+  Future<void> get whenAdDismissed async {
+    while (true) {
+      final pending = _adDismissalCompleter;
+      if (pending != null && !pending.isCompleted) {
+        await pending.future;
+        continue;
+      }
+      final ads = adGateway;
+      if (ads is live_ads.AdMobGateway && ads.isAdPresenting) {
+        await ads.waitForAdDismissal();
+        continue;
+      }
+      break;
+    }
+  }
+
+  /// Run an ad show with the BGM bed ducked (paused) for its full
+  /// presentation duration, restored ONLY after the ad dismisses (C-03).
+  /// Reference-counted so nested/overlapping ad calls never restore BGM
+  /// early. No-op for non-live gateways unless test hooks are installed.
   Future<T> withBgmDuckedForAd<T>(Future<T> Function() action) async {
     final gateway = audioGateway;
     final live = gateway is live_audio.LiveAudioGateway ? gateway : null;
-    if (live != null) await live.duckBgmForAd();
+    final duck = testDuckBgmForAd ?? live?.duckBgmForAd;
+    final restore = testRestoreBgmAfterAd ?? live?.restoreBgmAfterAd;
+
+    _adDuckDepth++;
+    if (_adDuckDepth == 1) {
+      _adDismissalCompleter = Completer<void>();
+      if (duck != null) await duck();
+    }
     try {
       return await action();
     } finally {
-      if (live != null) await live.restoreBgmAfterAd();
+      // Defense-in-depth: if AdMobGateway still has an active fullscreen
+      // presentation awaiting dismissal, keep BGM ducked until it closes.
+      final ads = adGateway;
+      if (ads is live_ads.AdMobGateway && ads.isAdPresenting) {
+        await ads.waitForAdDismissal();
+      }
+      _adDuckDepth--;
+      if (_adDuckDepth <= 0) {
+        _adDuckDepth = 0;
+        if (restore != null) await restore();
+        final completer = _adDismissalCompleter;
+        _adDismissalCompleter = null;
+        if (completer != null && !completer.isCompleted) {
+          completer.complete();
+        }
+      }
     }
   }
 
@@ -843,7 +1072,7 @@ class AppController extends ChangeNotifier {
     final pack = _packEngine.openPack(_state, PackSource.daily);
     _state = _packEngine.applyPackResult(_state, pack);
     _dailyPackDay = utcDayKey(DateTime.now());
-    await _storage?.write(_dailyPackKey, _dailyPackDay!);
+    await _writeMetadata(_dailyPackKey, _dailyPackDay!);
     await _save();
     final op = RosterCatalog.starter.operativeById(pack.outfit.operativeId);
     return GiftSheetData(
@@ -920,7 +1149,7 @@ class AppController extends ChangeNotifier {
       _state = _stampPunchcard(_state, todayKey: today);
       final punchcardCoins = _state.coins - coinsBeforeStamp;
       _trialDays[themeId] = today;
-      await _storage?.write(
+      await _writeMetadata(
         _trialDaysKey,
         _trialDays.entries.map((e) => '${e.key}=${e.value}').join(','),
       );
@@ -972,7 +1201,7 @@ class AppController extends ChangeNotifier {
     }
     _state = _state.copyWith(coins: _state.coins - costBeans);
     _unlockedLogIds.add(logId);
-    await _storage?.write(_unlockedLogsKey, _unlockedLogIds.join(','));
+    await _writeMetadata(_unlockedLogsKey, _unlockedLogIds.join(','));
     await _save();
     notifyListeners();
     return (true, 'Log declassified successfully!');
@@ -994,9 +1223,7 @@ class AppController extends ChangeNotifier {
     }
     if (next == null) return null;
     _unlockedLogIds.add(next.id);
-    final pending =
-        _storage?.write(_unlockedLogsKey, _unlockedLogIds.join(','));
-    if (pending != null) unawaited(pending);
+    unawaited(_writeMetadata(_unlockedLogsKey, _unlockedLogIds.join(',')));
     unawaited(_save());
     notifyListeners();
     return next;
@@ -1010,11 +1237,11 @@ class AppController extends ChangeNotifier {
       }
       _state = _state.copyWith(coins: _state.coins - item.starBeanPrice);
       _unlockedGearIds.add(item.id);
-      await _storage?.write(_unlockedGearKey, _unlockedGearIds.join(','));
+      await _writeMetadata(_unlockedGearKey, _unlockedGearIds.join(','));
     }
     _equippedGear[item.slot] = item.id;
     final equippedStr = _equippedGear.entries.map((e) => '${e.key}=${e.value}').join(',');
-    await _storage?.write(_equippedGearKey, equippedStr);
+    await _writeMetadata(_equippedGearKey, equippedStr);
     await _save();
     notifyListeners();
     return (true, isUnlocked ? 'Equipped ${item.name}!' : 'Unlocked and equipped ${item.name} for ${item.starBeanPrice} Star Beans!');

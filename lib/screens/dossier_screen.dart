@@ -95,8 +95,10 @@ class _DossierScreenState extends State<DossierScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('FIELD DOSSIER',
-                          style: Theme.of(context).textTheme.headlineLarge),
+                      Expanded(
+                        child: Text('FIELD DOSSIER',
+                            style: Theme.of(context).textTheme.headlineLarge),
+                      ),
                       IconButton(
                         icon: const Icon(Icons.settings_outlined),
                         tooltip: 'Toggle Audio & Haptics',

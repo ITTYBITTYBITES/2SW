@@ -109,6 +109,63 @@ enum _StroopPhase { question, feedback }
 /// Dead Drop presentation phases (UI-layer only).
 enum _DeadDropPhase { showing, recall, feedback }
 
+/// Immutable snapshot of a single presented engine round (H-01 / H-02).
+///
+/// Bundling [roundId], [prompt], [choices], [expectedAnswer], and
+/// [targetStimulus] into one object swapped atomically in [setState]
+/// ensures the prompt, choice grid, feedback card (at Depth 11+), and
+/// tap grader always refer to the exact same round.
+class _StampedRound {
+  final int roundId;
+  final Round round;
+  final String prompt;
+  final List<Choice> choices;
+  final int expectedAnswer;
+  final Stimulus targetStimulus;
+
+  _StampedRound({
+    required this.roundId,
+    required this.round,
+  })  : prompt = _buildPrompt(round),
+        choices = List<Choice>.unmodifiable(round.choices),
+        expectedAnswer = round.correctIndex,
+        targetStimulus = round.stimuli[round.targetIndex];
+
+  static String _buildPrompt(Round round) {
+    final attrLabel = switch (round.questionAttribute) {
+      Attribute.color => 'COLOUR',
+      Attribute.shape => 'SHAPE',
+      Attribute.direction => 'DIRECTION',
+    };
+    final target = round.targetIndex == 0
+        ? '1ST'
+        : round.targetIndex == 1
+            ? '2ND'
+            : '3RD';
+    return 'WHAT $attrLabel WAS THE '
+        '${round.stimuli.length == 1 ? '' : '$target '}CARD?';
+  }
+}
+
+/// Immutable snapshot of one Audit/Delta round (M-05).
+class _StampedAuditRound {
+  final int roundId;
+  final AuditDeltaRound round;
+  final Attribute expectedAnswer;
+
+  _StampedAuditRound({
+    required this.roundId,
+    required this.round,
+  }) : expectedAnswer = round.changedAttribute;
+}
+
+/// Default round count for UI-layer sprint sessions (Audit Δ, Stroop
+/// Gauntlet, Dead Drop): 10-round Sprint.
+const int defaultSprintRoundCount = 10;
+
+/// Maximum configurable round count for UI-layer sprint sessions.
+const int maxSprintRoundCount = 30;
+
 class RunScreen extends StatefulWidget {
   final AppController controller;
   final bool isCaseRun;
@@ -154,11 +211,11 @@ class RunScreen extends StatefulWidget {
     required this.isCaseRun,
     this.caseMode = CaseMode.standard,
     this.auditRandomSeed,
-    this.auditRoundCount = 10,
+    this.auditRoundCount = defaultSprintRoundCount,
     this.stroopRandomSeed,
-    this.stroopRoundCount = 10,
+    this.stroopRoundCount = defaultSprintRoundCount,
     this.deadDropRandomSeed,
-    this.deadDropRoundCount = 10,
+    this.deadDropRoundCount = defaultSprintRoundCount,
     this.runRandomSeed,
     this.stimulusChannels,
   });
@@ -171,10 +228,20 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   // Mutable (not final): RUN AGAIN builds a fresh engine so a newly
   // armed daily-double / changed entitlements apply to the replay.
   late RunEngine _engine;
+  bool _activeCaseRun = false;
   int _runMultiplier = 1;
+
+  /// True when THIS run (or current replay) consumed `dailyDoubleNextRun`
+  /// in `runConfig()`. Refunded ONLY if the player exits with zero
+  /// answered attempts (PR-F zero-answer EXIT hygiene).
+  bool _consumedDailyDouble = false;
   TunnelState _tunnelState = TunnelState.idle;
   int _stimulusIndex = 0;
   int _runToken = 0;
+  int _nextRoundId = 0;
+  _StampedRound? _activeRound;
+  bool _inputLocked = true;
+  int? _breachCountdownSeconds;
   int? _selectedChoice;
   bool _finishing = false;
 
@@ -194,10 +261,27 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// When the freeze started, so the away window can be discounted from
   /// response-time stats and the input-buffer window on return.
   DateTime? _lifecyclePausedAt;
-  /// [_runToken] captured at freeze time. Anything that advanced the run
-  /// while we were away bumped the token; a mismatch means the round the
-  /// freeze belonged to is gone and must not be resumed.
+  /// [_runToken] captured at freeze time. Reconciled with [_runToken] on
+  /// resume and phase transitions (H-06) so a round started after a
+  /// rewarded ad or modal can never remain frozen on a stale token.
   int _lifecycleToken = 0;
+
+  /// Completed when [_resumeAfterLifecyclePause] (or [dispose]) runs so
+  /// post-ad transitions (Debrief / GiftSheet / Replay) never present
+  /// underneath an active fullscreen ad (H-06).
+  Completer<void>? _foregroundCompleter;
+
+  // --- Route-coverage freeze (H-04: covered route must not tick/mutate) ---
+  /// True while another route (dialog, sheet, or pushed page) sits above
+  /// this RunScreen (`ModalRoute.of(context)?.isCurrent == false`). Kept
+  /// separate from [_exitConfirming] and [_lifecyclePaused] so each pause
+  /// owner releases only its own freeze.
+  bool _routeCovered = false;
+  DateTime? _routeCoveredAt;
+  int _routeCoveredToken = 0;
+
+  bool get _hasPauseOwner =>
+      _exitConfirming || _lifecyclePaused || _routeCovered;
 
   /// Registered in [initState], disposed with the screen. `AppLifecycleListener`
   /// rather than a raw `WidgetsBindingObserver`: it owns the observer
@@ -213,18 +297,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   late final AnimationController _pulseController;
   /// Tight horizontal shake on wrong taps.
   late final AnimationController _shakeController;
-
-  // --- Input buffer ---
-  /// A tap landing during the feedback/transition window, consumed by
-  /// the next question (one-shot) — fast players don't drop inputs.
-  int? _bufferedChoice;
-  DateTime? _bufferedAt;
-
-  /// Buffered taps are queued only during the short feedback/transition
-  /// window, then consumed one-shot at the next question. The window
-  /// must cover the remainder of feedback plus the next round's
-  /// memorize phase (~1–3s), hence 4s rather than a frame-scale value.
-  static const Duration _inputBufferWindow = Duration(seconds: 4);
+  /// Inter-round transition lock progress bar (drives _TransitionLockBar).
+  late final AnimationController _lockBarController;
 
   // --- Pacing hooks (local to this screen; no core changes) ---
   /// Phase-shift banner text + its 0.6s dismiss timer.
@@ -249,9 +323,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   // --- Audit/Delta session (UI-layer; core engine untouched) ---
   _AuditPhase _auditPhase = _AuditPhase.showingBefore;
-  AuditDeltaRound? _auditRound;
+  _StampedAuditRound? _activeAuditRound;
   late final math.Random _auditRng;
-  int _auditTotal = 10;
+  int _auditTotal = defaultSprintRoundCount;
   int _auditRoundIndex = 0;
   int _auditCorrect = 0;
   int _auditAnswered = 0;
@@ -263,12 +337,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   static const Duration _auditExposure = Duration(milliseconds: 1000);
   static const Duration _auditAnswerWindow = Duration(seconds: 3);
+  static const Duration _auditFeedback = Duration(milliseconds: 650);
+  static const Duration _roundFeedback = Duration(milliseconds: 650);
 
   // --- Stroop Gauntlet session (UI-layer; core engine untouched) ---
   _StroopPhase _stroopPhase = _StroopPhase.question;
   StroopRound? _stroopRound;
+  int _stroopRoundId = 0;
   late final math.Random _stroopRng;
-  int _stroopTotal = 10;
+  int _stroopTotal = defaultSprintRoundCount;
   int _stroopRoundIndex = 0;
   int _stroopCorrect = 0;
   int _stroopAnswered = 0;
@@ -287,8 +364,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   // --- Dead Drop session (UI-layer; core engine untouched) ---
   _DeadDropPhase _deadDropPhase = _DeadDropPhase.showing;
   List<int> _deadDropSequence = const [];
+  int _deadDropRoundId = 0;
   late final math.Random _deadDropRng;
-  int _deadDropTotal = 10;
+  int _deadDropTotal = defaultSprintRoundCount;
   int _deadDropRoundIndex = 0;
   int _deadDropCompleted = 0;
   int _deadDropAttempted = 0;
@@ -313,15 +391,32 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       OperativesCatalog.seeded.operatives.first;
 
   /// Currently presented audit stimulus (before, then after).
-  Stimulus get _auditStimulus => _auditPhase == _AuditPhase.showingBefore
-      ? _auditRound!.before
-      : _auditRound!.after;
+  Stimulus? get _auditStimulus {
+    final round = _activeAuditRound?.round;
+    if (round == null) return null;
+    return _auditPhase == _AuditPhase.showingBefore
+        ? round.before
+        : round.after;
+  }
 
-  /// Effective mode: explicit [RunScreen.caseMode] wins; legacy call
-  /// sites that only pass isCaseRun map to dailyCase/standard.
+  /// Whether the caller requested a Daily Case run. Explicit non-case
+  /// modes never arm the case evaluator, and explicit `isCaseRun: false`
+  /// cannot be overridden by `caseMode: CaseMode.dailyCase`.
+  bool get _requestedCaseRun =>
+      widget.isCaseRun &&
+      (widget.caseMode == CaseMode.dailyCase ||
+          widget.caseMode == CaseMode.standard);
+
+  /// Effective mode for the currently active run. Once today's Daily
+  /// Case is claimed (or when `isCaseRun` is false), Daily Case resolves
+  /// to [CaseMode.standard] so RUN AGAIN and re-entry cannot re-arm or
+  /// mislabel a standard run as a Daily Case.
   CaseMode get _effectiveMode {
+    if (widget.caseMode == CaseMode.dailyCase) {
+      return _activeCaseRun ? CaseMode.dailyCase : CaseMode.standard;
+    }
     if (widget.caseMode != CaseMode.standard) return widget.caseMode;
-    return widget.isCaseRun ? CaseMode.dailyCase : CaseMode.standard;
+    return _activeCaseRun ? CaseMode.dailyCase : CaseMode.standard;
   }
 
   bool get _isAuditMode => _effectiveMode == CaseMode.auditDelta;
@@ -332,7 +427,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// completion banks through the shared _finishRun tail with a
   /// locally built RunResult instead.
   bool get _isUiLayerMode => _isAuditMode || _isStroopMode || _isDeadDropMode;
-  bool get _isCaseModeRun => _effectiveMode == CaseMode.dailyCase;
+  bool get _isCaseModeRun => _activeCaseRun;
 
   @override
   void initState() {
@@ -340,12 +435,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _lifecycleListener = AppLifecycleListener(
       // Any state that is not the foreground freezes the round; whatever
       // order the platform reports them in, the guard makes repeats a
-      // no-op (see _pauseForLifecycle).
+      // no-op (see _pauseForLifecycle). Resume only on onResume (not
+      // onRestart, which fires while still hidden during AdActivity exit).
       onInactive: _pauseForLifecycle,
       onHide: _pauseForLifecycle,
       onPause: _pauseForLifecycle,
       onDetach: _pauseForLifecycle,
-      onRestart: _resumeAfterLifecyclePause,
       onResume: _resumeAfterLifecyclePause,
     );
     _pulseController = AnimationController(
@@ -356,9 +451,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       duration: const Duration(milliseconds: 220),
       vsync: this,
     );
+    _lockBarController = AnimationController(
+      duration: _roundFeedback,
+      vsync: this,
+    );
     widget.controller.audioGateway.startGameplayBgm();
-    final config = widget.controller.runConfig(isCaseRun: _isCaseModeRun);
+    final config = widget.controller.runConfig(isCaseRun: _requestedCaseRun);
+    _activeCaseRun = config.isCaseRun;
     _runMultiplier = config.multiplier;
+    _consumedDailyDouble = config.consumedDailyDouble;
     _engine = RunEngine(
       rng: widget.runRandomSeed == null
           ? null
@@ -371,15 +472,16 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     );
     AnalyticsService.logRunStart(_engine.depth);
     if (_isAuditMode) {
-      _auditTotal = widget.auditRoundCount.clamp(1, 30);
+      _auditTotal = widget.auditRoundCount.clamp(1, maxSprintRoundCount);
       _auditRng = math.Random(widget.auditRandomSeed);
       _playAuditRound();
     } else if (_isStroopMode) {
-      _stroopTotal = widget.stroopRoundCount.clamp(1, 30);
+      _stroopTotal = widget.stroopRoundCount.clamp(1, maxSprintRoundCount);
       _stroopRng = math.Random(widget.stroopRandomSeed);
       _playStroopRound();
     } else if (_isDeadDropMode) {
-      _deadDropTotal = widget.deadDropRoundCount.clamp(1, 30);
+      _deadDropTotal =
+          widget.deadDropRoundCount.clamp(1, maxSprintRoundCount);
       _deadDropRng = math.Random(widget.deadDropRandomSeed);
       _playDeadDropRound();
     } else {
@@ -388,13 +490,28 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!isCurrent) {
+      _pauseForRouteCovered();
+    } else {
+      _resumeAfterRouteCovered();
+    }
+  }
+
+  @override
   void dispose() {
+    _exited = true;
+    _inputLocked = true;
+    _completeForegroundWaiter();
     _lifecycleListener.dispose();
     _runToken++;
     _cancelRunTimers();
     _bannerTimer?.cancel();
     _pulseController.dispose();
     _shakeController.dispose();
+    _lockBarController.dispose();
     widget.controller.audioGateway.stopGameplayBgm();
     super.dispose();
   }
@@ -410,6 +527,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     return wait.future;
   }
 
+  /// Cancel superseded phase waits (e.g. a pending answer-window timer
+  /// once an answer lands) without altering pause ownership.
+  void _clearPendingWaits() {
+    for (final wait in List<_PausableWait>.of(_activeWaits)) {
+      wait.cancel();
+    }
+    _activeWaits.clear();
+  }
+
   /// Freeze every pending round timer (called the moment the exit
   /// confirmation modal opens, so no heart can be lost behind it).
   void _pauseRunTimers() {
@@ -417,6 +543,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _timersPaused = true;
     for (final wait in List<_PausableWait>.of(_activeWaits)) {
       wait.pause();
+    }
+    if (_lockBarController.isAnimating) {
+      _lockBarController.stop(canceled: false);
     }
   }
 
@@ -428,59 +557,148 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     for (final wait in List<_PausableWait>.of(_activeWaits)) {
       wait.resume();
     }
+    final inFeedback = (!_isUiLayerMode && _engine.state == RunState.feedback) ||
+        (_isAuditMode && _auditPhase == _AuditPhase.feedback);
+    if (inFeedback &&
+        _lockBarController.value > 0 &&
+        _lockBarController.value < 1) {
+      _lockBarController.forward();
+    }
   }
 
   /// Drop every pending round timer for good (exit / dispose).
   void _cancelRunTimers() {
     _timersPaused = false;
-    for (final wait in List<_PausableWait>.of(_activeWaits)) {
-      wait.cancel();
+    _clearPendingWaits();
+    _lockBarController.stop();
+    _lockBarController.value = 0;
+  }
+
+  void _completeForegroundWaiter() {
+    final waiter = _foregroundCompleter;
+    _foregroundCompleter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
     }
-    _activeWaits.clear();
+  }
+
+  /// Enforce the invariant `_timersPaused == _hasPauseOwner` whenever
+  /// starting a phase/run or releasing a pause owner, and reconcile
+  /// lifecycle/route tokens to the current [_runToken] once all pause
+  /// owners have cleared (H-06).
+  void _reconcileTimerPauseState() {
+    if (_exited || _finishing) return;
+    if (_hasPauseOwner) {
+      _pauseRunTimers();
+    } else {
+      _lifecycleToken = _runToken;
+      _routeCoveredToken = _runToken;
+      _resumeRunTimers();
+    }
+  }
+
+  /// Wait until any fullscreen ad has dismissed and the app has returned
+  /// to the foreground before presenting post-ad UI (Debrief / GiftSheet)
+  /// or launching a replayed run (C-03 / H-06). Unwinds immediately on
+  /// dispose so nothing can hang.
+  Future<void> _waitForAdAndForeground() async {
+    while (mounted && !_exited) {
+      if (widget.controller.isAdPresenting) {
+        await widget.controller.whenAdDismissed;
+        continue;
+      }
+      if (_lifecyclePaused) {
+        final waiter = _foregroundCompleter ??= Completer<void>();
+        await waiter.future;
+        continue;
+      }
+      break;
+    }
   }
 
   // --- OS lifecycle: freeze the round, never the score ---------------
   /// Freeze every phase wait (memorize, answer window, feedback, recall)
-  /// the moment the app leaves the foreground. Without this the answer
-  /// window kept counting down behind the notification shade or the app
-  /// switcher and a heart was gone on return, through no fault of the
-  /// player. No [_runToken] bump here: cancelling the waits outright
-  /// would abandon the live round's continuation chain and leave the
-  /// screen stuck on a phase that never advances.
+  /// the moment the app leaves the foreground. Track [_lifecyclePaused]
+  /// even during [_finishing] so post-ad debrief/gift/replay flows know
+  /// when a fullscreen ad still covers the Flutter Activity (H-06).
   void _pauseForLifecycle() {
-    if (_lifecyclePaused || _exited || _finishing) return;
-    _lifecyclePaused = true;
-    _lifecyclePausedAt = DateTime.now();
-    _lifecycleToken = _runToken;
+    if (_exited) return;
+    if (!_lifecyclePaused) {
+      _lifecyclePaused = true;
+      _lifecyclePausedAt = DateTime.now();
+      _lifecycleToken = _runToken;
+    }
+    if (_finishing) return;
     _pauseRunTimers();
+    if (mounted) setState(() {});
     debugPrint('[RunScreen] lifecycle freeze (timers paused)');
   }
 
-  /// Un-freeze on return, provided nothing overtook the round while the
-  /// app was away and the exit modal is not the current owner of the
-  /// freeze (its dismiss path resumes the round itself).
+  /// Un-freeze on return, reconciling [_lifecycleToken] with [_runToken]
+  /// and unblocking any post-ad foreground waiter (H-06). Each pause
+  /// owner resumes timers only once all owners clear.
   void _resumeAfterLifecyclePause() {
-    if (!_lifecyclePaused) return;
+    final wasPaused = _lifecyclePaused;
     _lifecyclePaused = false;
     final pausedAt = _lifecyclePausedAt;
     _lifecyclePausedAt = null;
-    if (pausedAt != null) {
-      // The away window is not thinking time: shift the anchors so it is
-      // never billed as a slow response or burned through the 4s input
-      // buffer.
+    _completeForegroundWaiter();
+    if (wasPaused &&
+        !_finishing &&
+        pausedAt != null &&
+        _lifecycleToken == _runToken) {
+      // The away window is not thinking time: shift the response-time
+      // anchor so it is never billed as a slow response.
       final away = DateTime.now().difference(pausedAt);
       final shownAt = _questionShownAt;
       if (shownAt != null) _questionShownAt = shownAt.add(away);
-      final bufferedAt = _bufferedAt;
-      if (bufferedAt != null) _bufferedAt = bufferedAt.add(away);
     }
-    if (_exited || _finishing || _exitConfirming) return;
-    if (_lifecycleToken != _runToken) {
-      debugPrint('[RunScreen] lifecycle resume skipped (run moved on)');
-      return;
+    _lifecycleToken = _runToken;
+    if (mounted && !_finishing) setState(() {});
+    _reconcileTimerPauseState();
+    if (wasPaused && !_exited && !_finishing && !_hasPauseOwner) {
+      debugPrint('[RunScreen] lifecycle resume (timers unpaused)');
     }
-    _resumeRunTimers();
-    debugPrint('[RunScreen] lifecycle resume (timers unpaused)');
+  }
+
+  /// Freeze every phase wait when another route covers this RunScreen
+  /// (H-04) so a covered route cannot tick timers or mutate run state.
+  /// Track [_routeCovered] even while [_finishing] so replay transitions
+  /// never inherit a stale [_timersPaused] flag (H-06).
+  void _pauseForRouteCovered() {
+    if (_exited) return;
+    if (!_routeCovered) {
+      _routeCovered = true;
+      _routeCoveredAt = DateTime.now();
+      _routeCoveredToken = _runToken;
+    }
+    if (_finishing) return;
+    _pauseRunTimers();
+    debugPrint('[RunScreen] route covered (timers paused)');
+  }
+
+  /// Un-freeze when this RunScreen becomes the current route again,
+  /// reconciling [_routeCoveredToken] and timers once all pause owners
+  /// clear (H-06).
+  void _resumeAfterRouteCovered() {
+    final wasCovered = _routeCovered;
+    _routeCovered = false;
+    final coveredAt = _routeCoveredAt;
+    _routeCoveredAt = null;
+    if (wasCovered &&
+        !_finishing &&
+        coveredAt != null &&
+        !_lifecyclePaused &&
+        _routeCoveredToken == _runToken) {
+      final away = DateTime.now().difference(coveredAt);
+      final shownAt = _questionShownAt;
+      if (shownAt != null) _questionShownAt = shownAt.add(away);
+    }
+    _routeCoveredToken = _runToken;
+    _reconcileTimerPauseState();
+    if (wasCovered && !_exited && !_finishing && !_hasPauseOwner) {
+      debugPrint('[RunScreen] route uncovered (timers unpaused)');
+    }
   }
 
   static const List<int> _shiftTiers = [10, 15, 20, 30, 40, 50];
@@ -529,8 +747,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _playRound(Round round) async {
+    if (!mounted || _exited || _finishing) return;
     final token = ++_runToken;
+    _reconcileTimerPauseState();
+    _clearPendingWaits();
+    final stamped = _StampedRound(roundId: ++_nextRoundId, round: round);
+    _inputLocked = true;
+    _breachCountdownSeconds = null;
     setState(() {
+      _activeRound = stamped;
       _stimulusIndex = 0;
       _selectedChoice = null;
       _tunnelState = TunnelState.memorize;
@@ -539,40 +764,71 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _updateDecoyCue(round);
     // Serial memorize: each stimulus for memorizeSeconds, 180 ms gap.
     for (var i = 0; i < round.stimuli.length; i++) {
-      if (token != _runToken || !mounted) return;
+      if (token != _runToken ||
+          !mounted ||
+          _exited ||
+          _activeRound?.roundId != stamped.roundId) {
+        return;
+      }
       setState(() => _stimulusIndex = i);
       await _wait(
           Duration(milliseconds: (round.memorizeSeconds * 1000).round()));
-      if (token != _runToken || !mounted) return;
+      if (token != _runToken ||
+          !mounted ||
+          _exited ||
+          _activeRound?.roundId != stamped.roundId) {
+        return;
+      }
       if (i < round.stimuli.length - 1) {
         await _wait(const Duration(milliseconds: 180));
       }
     }
-    if (token != _runToken || !mounted) return;
-    _engine.showComplete();
-    _questionShownAt = DateTime.now();
-    setState(() => _tunnelState = TunnelState.question);
-    // Input buffer: a tap queued during the previous feedback window
-    // is consumed immediately if still fresh.
-    final buffered = _bufferedChoice;
-    final bufferedAt = _bufferedAt;
-    _bufferedChoice = null;
-    _bufferedAt = null;
-    if (buffered != null &&
-        bufferedAt != null &&
-        DateTime.now().difference(bufferedAt) <= _inputBufferWindow &&
-        buffered >= 0 &&
-        buffered < round.choices.length) {
-      await _onAnswer(buffered, fromBuffer: true);
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _activeRound?.roundId != stamped.roundId) {
       return;
     }
-    // Answer window: timeout counts as wrong.
+    _engine.showComplete();
+    _questionShownAt = DateTime.now();
+    _inputLocked = false;
+    setState(() => _tunnelState = TunnelState.question);
+    // Answer window: timeout counts as wrong. Cross-round buffered taps
+    // are intentionally removed (H-02) so stale taps can never auto-grade
+    // against a newly shuffled choice grid.
     await _wait(
         Duration(milliseconds: (round.answerWindowSeconds * 1000).round()));
-    if (token != _runToken || !mounted) return;
-    if (_engine.state == RunState.question) {
-      await _onAnswer(-1); // timeout
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _activeRound?.roundId != stamped.roundId) {
+      return;
     }
+    if (_engine.state == RunState.question && !_inputLocked) {
+      await _onAnswer(-1, roundId: stamped.roundId); // timeout
+    }
+  }
+
+  /// Pause-aware 3-second countdown after a SIGNAL LOST breach repair so
+  /// the resumed stimulus never flashes unexpectedly before the player is
+  /// ready (Known Issue #2).
+  Future<void> _runBreachCountdown(Round resumedRound) async {
+    if (!mounted || _exited || _finishing) return;
+    final token = ++_runToken;
+    _reconcileTimerPauseState();
+    _clearPendingWaits();
+    _inputLocked = true;
+    for (var remaining = 3; remaining >= 1; remaining--) {
+      if (token != _runToken || !mounted || _exited || _finishing) return;
+      setState(() {
+        _breachCountdownSeconds = remaining;
+        _tunnelState = TunnelState.breach;
+      });
+      await _wait(const Duration(seconds: 1));
+      if (token != _runToken || !mounted || _exited || _finishing) return;
+    }
+    setState(() => _breachCountdownSeconds = null);
+    _playRound(resumedRound);
   }
 
   /// Phase 4 Audit/Delta: two rapid stimulus states back-to-back
@@ -581,43 +837,89 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// completion banks through the shared _finishRun debrief tail
   /// with a locally built RunResult.
   Future<void> _playAuditRound() async {
+    if (!mounted || _exited || _finishing) return;
     final token = ++_runToken;
-    _auditRound = generateAuditDeltaRound(_auditRng);
-    _auditSelectedIndex = null;
-    _auditOutcomeCorrect = false;
+    _reconcileTimerPauseState();
+    _clearPendingWaits();
+    final stamped = _StampedAuditRound(
+      roundId: ++_nextRoundId,
+      round: generateAuditDeltaRound(_auditRng),
+    );
+    _inputLocked = true;
     setState(() {
+      _activeAuditRound = stamped;
+      _auditSelectedIndex = null;
+      _auditOutcomeCorrect = false;
       _auditPhase = _AuditPhase.showingBefore;
       _tunnelState = TunnelState.memorize;
     });
     await _wait(_auditExposure);
-    if (token != _runToken || !mounted) return;
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _activeAuditRound?.roundId != stamped.roundId) {
+      return;
+    }
     setState(() => _auditPhase = _AuditPhase.showingAfter);
     await _wait(_auditExposure);
-    if (token != _runToken || !mounted) return;
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _activeAuditRound?.roundId != stamped.roundId) {
+      return;
+    }
     _questionShownAt = DateTime.now();
+    _inputLocked = false;
     setState(() {
       _auditPhase = _AuditPhase.question;
       _tunnelState = TunnelState.question;
     });
     await _wait(_auditAnswerWindow);
-    if (token != _runToken || !mounted) return;
-    if (_auditPhase == _AuditPhase.question) {
-      await _onAuditAnswer(null); // timeout counts as a miss
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _activeAuditRound?.roundId != stamped.roundId) {
+      return;
+    }
+    if (_auditPhase == _AuditPhase.question && !_inputLocked) {
+      await _onAuditAnswer(null, roundId: stamped.roundId); // timeout
     }
   }
 
-  void _handleAuditPick(Attribute attribute) {
-    if (_exitConfirming || _exited) return;
+  void _handleAuditPick(Attribute attribute, {required int roundId}) {
+    if (_inputLocked ||
+        _exitConfirming ||
+        _exited ||
+        _routeCovered ||
+        _lifecyclePaused ||
+        _finishing) {
+      return;
+    }
+    final active = _activeAuditRound;
+    if (active == null || active.roundId != roundId) return;
     if (_auditPhase == _AuditPhase.question) {
-      _onAuditAnswer(attribute);
+      _onAuditAnswer(attribute, roundId: roundId);
     }
   }
 
-  Future<void> _onAuditAnswer(Attribute? picked) async {
-    if (_auditPhase != _AuditPhase.question) return;
-    final round = _auditRound!;
+  Future<void> _onAuditAnswer(Attribute? picked, {required int roundId}) async {
+    final active = _activeAuditRound;
+    if (_inputLocked ||
+        active == null ||
+        active.roundId != roundId ||
+        _auditPhase != _AuditPhase.question ||
+        _exited ||
+        _finishing) {
+      return;
+    }
+    // Lock input synchronously and drop the pending answer-window wait so
+    // duplicate taps or late timeouts can never double-grade this round.
+    _inputLocked = true;
+    final token = ++_runToken;
+    _clearPendingWaits();
+    final round = active.round;
     final isTimeout = picked == null;
-    final correct = !isTimeout && round.isCorrectPick(picked);
+    final correct = !isTimeout && picked == active.expectedAnswer;
     widget.controller.audioGateway.playSfx(
       correct ? AudioCue.correct : AudioCue.wrong,
     );
@@ -665,20 +967,28 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       }
     }
     (_auditOutcomes[round.changedAttribute.name] ??= []).add(correct);
-    if (!mounted) return;
+    if (!mounted || _exited) return;
     setState(() {
       _auditSelectedIndex = picked?.index;
       _auditOutcomeCorrect = correct;
       _auditPhase = _AuditPhase.feedback;
       _tunnelState = correct ? TunnelState.correct : TunnelState.wrong;
     });
+    _lockBarController.duration = _auditFeedback;
+    _lockBarController.forward(from: 0);
     if (correct) {
       _pulseController.forward(from: 0);
     } else {
       _shakeController.forward(from: 0);
     }
-    await _wait(const Duration(milliseconds: 650));
-    if (!mounted) return;
+    await _wait(_auditFeedback);
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _activeAuditRound?.roundId != active.roundId) {
+      return;
+    }
     if (_auditRoundIndex + 1 >= _auditTotal) {
       await _finishRun();
       return;
@@ -688,11 +998,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 
   /// Shared-debrief result for a finished Audit/Delta session:
-  /// XP/distance mirror the core per-correct constants, maxDepth is
-  /// session progress, and attribute outcomes feed the same
-  /// bankRun persistence as engine runs. No core changes.
+  /// XP/distance mirror the core per-correct constants, and attribute
+  /// outcomes feed the same bankRun persistence as engine runs.
+  /// H-05: Fixed-round sprints never contribute tunnel depth (`maxDepth: 0`),
+  /// preventing Audit Δ answered counts from polluting `bestDepth`.
   RunResult _auditResult() => RunResult(
-        maxDepth: _auditAnswered,
+        maxDepth: 0,
         correct: _auditCorrect,
         shown: _auditAnswered,
         bestStreak: _auditBestStreak,
@@ -713,32 +1024,66 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// _finishRun tail with a locally built RunResult plus a Star
   /// Bean burst bonus (+5 per correct call).
   Future<void> _playStroopRound() async {
+    if (!mounted || _exited || _finishing) return;
     final token = ++_runToken;
+    _reconcileTimerPauseState();
+    _clearPendingWaits();
+    final roundId = ++_nextRoundId;
+    _stroopRoundId = roundId;
     _stroopRound = generateStroopRound(_stroopRng);
     _stroopSelected = null;
     _stroopOutcomeCorrect = false;
     _questionShownAt = DateTime.now();
+    _inputLocked = false;
     setState(() {
       _stroopPhase = _StroopPhase.question;
       _tunnelState = TunnelState.question;
     });
     await _wait(_stroopAnswerWindow);
-    if (token != _runToken || !mounted) return;
-    if (_stroopPhase == _StroopPhase.question) {
-      await _onStroopAnswer(null); // timeout counts as a miss
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _stroopRoundId != roundId) {
+      return;
+    }
+    if (_stroopPhase == _StroopPhase.question && !_inputLocked) {
+      await _onStroopAnswer(null, roundId: roundId); // timeout counts as a miss
     }
   }
 
   void _handleStroopPick(StimulusColor color) {
-    if (_exitConfirming || _exited) return;
+    if (_inputLocked ||
+        _exitConfirming ||
+        _exited ||
+        _routeCovered ||
+        _lifecyclePaused ||
+        _finishing) {
+      return;
+    }
     if (_stroopPhase == _StroopPhase.question) {
-      _onStroopAnswer(color);
+      _onStroopAnswer(color, roundId: _stroopRoundId);
     }
   }
 
-  Future<void> _onStroopAnswer(StimulusColor? picked) async {
-    if (_stroopPhase != _StroopPhase.question) return;
-    final round = _stroopRound!;
+  Future<void> _onStroopAnswer(
+    StimulusColor? picked, {
+    required int roundId,
+  }) async {
+    final round = _stroopRound;
+    if (_inputLocked ||
+        round == null ||
+        _stroopRoundId != roundId ||
+        _stroopPhase != _StroopPhase.question ||
+        _exited ||
+        _finishing) {
+      return;
+    }
+    // Lock input synchronously and drop the pending answer-window timer so
+    // duplicate taps or late timeouts can never double-grade this round.
+    _inputLocked = true;
+    final token = ++_runToken;
+    _clearPendingWaits();
     final isTimeout = picked == null;
     final correct = !isTimeout && round.isCorrectPick(picked);
     widget.controller.audioGateway.playSfx(
@@ -799,7 +1144,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _shakeController.forward(from: 0);
     }
     await _wait(const Duration(milliseconds: 650));
-    if (!mounted) return;
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _stroopRoundId != roundId) {
+      return;
+    }
     if (_stroopRoundIndex + 1 >= _stroopTotal) {
       await _finishRun();
       return;
@@ -811,8 +1162,10 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// Shared-debrief result for a finished Stroop Gauntlet session:
   /// colour outcomes feed the same bankRun persistence as engine
   /// runs; the Star Bean burst rides finishRun's bonusCoins.
+  /// H-05: Fixed-round sprints never contribute tunnel depth (`maxDepth: 0`),
+  /// preventing Stroop answered counts from polluting `bestDepth`.
   RunResult _stroopResult() => RunResult(
-        maxDepth: _stroopAnswered,
+        maxDepth: 0,
         correct: _stroopCorrect,
         shown: _stroopAnswered,
         bestStreak: _stroopBestStreak,
@@ -829,6 +1182,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   void _resetStroopSession() {
     _stroopRoundIndex = 0;
+    _stroopRoundId = 0;
     _stroopCorrect = 0;
     _stroopAnswered = 0;
     _stroopStreak = 0;
@@ -838,6 +1192,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _stroopSelected = null;
     _stroopOutcomeCorrect = false;
     _stroopPhase = _StroopPhase.question;
+    _inputLocked = true;
   }
 
   /// Phase 4c Dead Drop: a short pad sequence (2–4 steps) flashes,
@@ -846,7 +1201,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   /// the current operative (see unlockNextLogFromDeadDrop).
   /// UI-layer only — completion banks through _finishRun.
   Future<void> _playDeadDropRound() async {
+    if (!mounted || _exited || _finishing) return;
     final token = ++_runToken;
+    _reconcileTimerPauseState();
+    _clearPendingWaits();
+    final roundId = ++_nextRoundId;
+    _deadDropRoundId = roundId;
+    _inputLocked = true;
     _deadDropSequence = generateDeadDropSequence(
       _deadDropRng,
       deadDropLengthForRound(_deadDropRoundIndex),
@@ -860,51 +1221,99 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     });
     await _wait(const Duration(milliseconds: 350));
     for (var i = 0; i < _deadDropSequence.length; i++) {
-      if (token != _runToken || !mounted) return;
+      if (token != _runToken ||
+          !mounted ||
+          _exited ||
+          _finishing ||
+          _deadDropRoundId != roundId) {
+        return;
+      }
       setState(() => _deadDropFlashIndex = _deadDropSequence[i]);
       await _wait(_deadDropFlashStep);
-      if (token != _runToken || !mounted) return;
+      if (token != _runToken ||
+          !mounted ||
+          _exited ||
+          _finishing ||
+          _deadDropRoundId != roundId) {
+        return;
+      }
       setState(() => _deadDropFlashIndex = null);
       await _wait(_deadDropFlashGap);
     }
-    if (token != _runToken || !mounted) return;
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _deadDropRoundId != roundId) {
+      return;
+    }
     _questionShownAt = DateTime.now();
+    _inputLocked = false;
     setState(() {
       _deadDropPhase = _DeadDropPhase.recall;
       _tunnelState = TunnelState.question;
     });
     await _wait(_deadDropRecallWindow);
-    if (token != _runToken || !mounted) return;
-    if (_deadDropPhase == _DeadDropPhase.recall) {
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _deadDropRoundId != roundId) {
+      return;
+    }
+    if (_deadDropPhase == _DeadDropPhase.recall && !_inputLocked) {
       // Recall window expired: the sequence counts as missed.
-      await _finishDeadDropRound(false, timedOut: true);
+      await _finishDeadDropRound(false, timedOut: true, roundId: roundId);
     }
   }
 
   void _handleDeadDropPad(int index) {
-    if (_exitConfirming || _exited) return;
-    if (_deadDropPhase != _DeadDropPhase.recall) return;
-    // Invalidate the pending recall-timeout continuation.
-    _runToken++;
+    if (_inputLocked ||
+        _exitConfirming ||
+        _exited ||
+        _routeCovered ||
+        _lifecyclePaused ||
+        _finishing) {
+      return;
+    }
+    if (_deadDropPhase != _DeadDropPhase.recall ||
+        _deadDropProgress >= _deadDropSequence.length) {
+      return;
+    }
+    final roundId = _deadDropRoundId;
     final expected = _deadDropSequence[_deadDropProgress];
     if (index == expected) {
       widget.controller.audioGateway.playSfx(AudioCue.correct);
       widget.controller.triggerHapticLight();
       _deadDropProgress++;
       if (_deadDropProgress >= _deadDropSequence.length) {
-        _finishDeadDropRound(true);
+        _finishDeadDropRound(true, roundId: roundId);
       } else {
         setState(() {});
       }
     } else {
       widget.controller.audioGateway.playSfx(AudioCue.wrong);
-      _finishDeadDropRound(false);
+      _finishDeadDropRound(false, roundId: roundId);
     }
   }
 
-  Future<void> _finishDeadDropRound(bool correct,
-      {bool timedOut = false}) async {
-    if (_deadDropPhase != _DeadDropPhase.recall) return;
+  Future<void> _finishDeadDropRound(
+    bool correct, {
+    bool timedOut = false,
+    required int roundId,
+  }) async {
+    if (_inputLocked ||
+        _deadDropRoundId != roundId ||
+        _deadDropPhase != _DeadDropPhase.recall ||
+        _exited ||
+        _finishing) {
+      return;
+    }
+    // Lock input synchronously and cancel the pending recall-window wait
+    // so late taps or timeout callbacks can never double-grade this round.
+    _inputLocked = true;
+    final token = ++_runToken;
+    _clearPendingWaits();
     final shownAt = _questionShownAt;
     _questionShownAt = null;
     _deadDropAttempted++;
@@ -963,7 +1372,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _shakeController.forward(from: 0);
     }
     await _wait(_deadDropFeedback);
-    if (!mounted) return;
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _deadDropRoundId != roundId) {
+      return;
+    }
     if (_deadDropRoundIndex + 1 >= _deadDropTotal) {
       await _finishRun();
       return;
@@ -994,6 +1409,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
 
   void _resetDeadDropSession() {
     _deadDropRoundIndex = 0;
+    _deadDropRoundId = 0;
     _deadDropCompleted = 0;
     _deadDropAttempted = 0;
     _deadDropProgress = 0;
@@ -1006,6 +1422,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _deadDropUnlockedLogs = 0;
     _deadDropUnlockedLogTitle = null;
     _deadDropPhase = _DeadDropPhase.showing;
+    _inputLocked = true;
   }
 
   void _resetAuditSession() {
@@ -1015,17 +1432,30 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _auditStreak = 0;
     _auditBestStreak = 0;
     _auditOutcomes.clear();
-    _auditRound = null;
+    _activeAuditRound = null;
     _auditSelectedIndex = null;
     _auditOutcomeCorrect = false;
     _auditPhase = _AuditPhase.showingBefore;
+    _inputLocked = true;
   }
 
-  Future<void> _onAnswer(int choiceIndex, {bool fromBuffer = false}) async {
-    if (_engine.state != RunState.question || _exited) return;
-    final token = _runToken;
+  Future<void> _onAnswer(int choiceIndex, {required int roundId}) async {
+    final active = _activeRound;
+    if (_inputLocked ||
+        active == null ||
+        active.roundId != roundId ||
+        _engine.state != RunState.question ||
+        _exited ||
+        _finishing) {
+      return;
+    }
+    // Lock input synchronously and drop the pending answer-window timer so
+    // duplicate taps, timeouts, or ghost callbacks can never double-grade.
+    _inputLocked = true;
+    final token = ++_runToken;
+    _clearPendingWaits();
     final isTimeout = choiceIndex < 0;
-    final answerRound = _engine.currentRound;
+    final answerRound = active.round;
     final shownAt = _questionShownAt;
     _questionShownAt = null;
     final outcome =
@@ -1058,39 +1488,44 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     } else {
       widget.controller.triggerHapticHeavy();
     }
-    if (!mounted) return;
+    if (!mounted || _exited) return;
     setState(() {
       _selectedChoice = choiceIndex;
       _tunnelState = outcome == AnswerOutcome.correct
           ? TunnelState.correct
           : TunnelState.wrong;
     });
+    _lockBarController.duration = _roundFeedback;
+    _lockBarController.forward(from: 0);
     if (outcome == AnswerOutcome.correct) {
       _pulseController.forward(from: 0);
     } else {
       _shakeController.forward(from: 0);
     }
-    // Local debrief stats (response times exclude buffered taps, whose
-    // measured latency would be ~0 and meaningless).
     if (isTimeout) {
       _timeoutCount++;
-    } else if (!fromBuffer && shownAt != null) {
+    } else if (shownAt != null) {
       _responseTimes.add(DateTime.now().difference(shownAt));
     }
-    if (outcome != AnswerOutcome.correct && answerRound != null) {
+    if (outcome != AnswerOutcome.correct) {
       final attr = answerRound.questionAttribute;
       _missedByAttribute[attr.name] = (_missedByAttribute[attr.name] ?? 0) + 1;
       if (attr == Attribute.color) {
-        final ink = answerRound
-            .stimuli[answerRound.targetIndex].color.label;
+        final ink = active.targetStimulus.color.label;
         _missedInk[ink] = (_missedInk[ink] ?? 0) + 1;
       }
     }
-    // 650 ms feedback, then advance / breach / over.
-    await _wait(const Duration(milliseconds: 650));
-    if (token != _runToken || !mounted || _exited) return;
+    // 650 ms locked feedback window, then advance / breach / over.
+    await _wait(_roundFeedback);
+    if (token != _runToken ||
+        !mounted ||
+        _exited ||
+        _finishing ||
+        _activeRound?.roundId != active.roundId) {
+      return;
+    }
     final next = _engine.advanceAfterFeedback();
-    if (!mounted) return;
+    if (!mounted || _exited) return;
     if (next != null) {
       _playRound(next);
       return;
@@ -1101,9 +1536,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       AnalyticsService.logBreach(_engine.depth);
       final continued =
           await showBreachRepair(context, controller: widget.controller);
-      if (!mounted) return;
+      if (token != _runToken || !mounted || _exited) return;
       if (continued && _engine.breachContinue()) {
-        _playRound(_engine.currentRound!);
+        await _runBreachCountdown(_engine.currentRound!);
       } else {
         if (_engine.state == RunState.breach) _engine.breachDecline();
         await _finishRun();
@@ -1116,8 +1551,8 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   Future<void> _finishRun() async {
     if (_finishing) return;
     _finishing = true;
-    _bufferedChoice = null;
-    _bufferedAt = null;
+    _inputLocked = true;
+    _breachCountdownSeconds = null;
     final result = _isAuditMode
         ? _auditResult()
         : _isStroopMode
@@ -1125,6 +1560,23 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
             : _isDeadDropMode
                 ? _deadDropResult()
                 : _engine.result();
+    // C-02 defense-in-depth: never bank, reward, or debrief a run with
+    // zero valid attempts (and preserve any unused dailyDoubleNextRun).
+    if (result.shown <= 0) {
+      if (_consumedDailyDouble) {
+        _consumedDailyDouble = false;
+        widget.controller.restoreUnusedDailyDouble();
+      }
+      _exited = true;
+      _runToken++;
+      _cancelRunTimers();
+      widget.controller.audioGateway.stopGameplayBgm();
+      if (mounted) {
+        Navigator.of(context).pop(false);
+      }
+      return;
+    }
+    _consumedDailyDouble = false;
     if (result.caseCleared) {
       widget.controller.audioGateway.playSfx(AudioCue.caseCleared);
       widget.controller.triggerHapticMedium();
@@ -1137,8 +1589,32 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     final gift = await widget.controller.finishRun(
       result,
       bonusCoins: _isStroopMode ? _stroopBonusBeans : 0,
+      // H-05: Audit Δ and Stroop Gauntlet are fixed-round sprint drills,
+      // not endless tunnel runs — never pollute bestDepth with their
+      // answered counts.
+      countsTowardBestDepth: !_isAuditMode && !_isStroopMode,
     );
-    if (!mounted) return;
+    if (!mounted || _exited) return;
+    // H-06: Never present Debrief underneath an active/dismissing ad
+    // (e.g. if the player declined breach while the OS was still paused).
+    await _waitForAdAndForeground();
+    if (!mounted || _exited) return;
+    final String? primaryMetricLabel;
+    final String? primaryMetricValue;
+    if (_isAuditMode) {
+      primaryMetricLabel = 'ROUNDS';
+      primaryMetricValue = '$_auditCorrect / $_auditTotal';
+    } else if (_isStroopMode) {
+      primaryMetricLabel = 'ROUNDS';
+      primaryMetricValue = '$_stroopCorrect / $_stroopTotal';
+    } else if (_isDeadDropMode) {
+      primaryMetricLabel = 'SEQUENCES';
+      primaryMetricValue = '$_deadDropCompleted / $_deadDropTotal';
+    } else {
+      primaryMetricLabel = null;
+      primaryMetricValue = null;
+    }
+    var usedDoubleXpFlow = false;
     final action = await showDebrief(
       context,
       controller: widget.controller,
@@ -1148,11 +1624,25 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       callout: _runCallout(),
       modeLabel: _effectiveMode.label,
       modeFraming: _effectiveMode.debriefFraming,
+      onRewardedAdShown: () => usedDoubleXpFlow = true,
+      onDoubleXpFlow: () => usedDoubleXpFlow = true,
+      primaryMetricLabel: primaryMetricLabel,
+      primaryMetricValue: primaryMetricValue,
     );
-    if (!mounted) return;
-    // Post-dismiss interstitial gate hook (docs/01 §7). NoOp in Phase 2.
-    await _postRunAdGate(result.shown);
-    if (!mounted) return;
+    if (!mounted || _exited) return;
+    // Post-dismiss interstitial gate hook (docs/01 §7, C-04). Never
+    // chain a post-run interstitial after any Double-XP flow (rewarded
+    // ad or Director's Access free tap).
+    await _postRunAdGate(
+      result.shown,
+      usedDoubleXpFlow: usedDoubleXpFlow,
+    );
+    if (!mounted || _exited) return;
+    // C-03 / H-06: Ensure any Double-XP rewarded ad or post-run
+    // interstitial has dismissed AND the Flutter Activity is back in
+    // the foreground before opening GiftSheet or starting a replay.
+    await _waitForAdAndForeground();
+    if (!mounted || _exited) return;
     var openRigRequested = false;
     if (gift != null) {
       widget.controller.audioGateway.playSfx(AudioCue.gift);
@@ -1165,19 +1655,25 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         modeLabel: _effectiveMode.label,
         modeFraming: _effectiveMode.debriefFraming,
       );
-      if (!mounted) return;
+      if (!mounted || _exited) return;
     }
-    if (!mounted) return;
     if (openRigRequested) {
       Navigator.of(context).pop(true);
     } else if (action == DebriefAction.runAgain) {
+      await _waitForAdAndForeground();
+      if (!mounted || _exited) return;
       _finishing = false;
+      _reconcileTimerPauseState();
       _resetRunTracking();
       // Recompute config for the replay: consume a just-armed daily
-      // double (set when the finished run cleared the case) and pick
-      // up current shields/multiplier instead of reusing stale finals.
-      final config = widget.controller.runConfig(isCaseRun: _isCaseModeRun);
+      // double (set when the finished run cleared the case), drop the
+      // Daily Case wrapper once claimed today (C-01), and pick up
+      // current shields/multiplier instead of reusing stale finals.
+      final config =
+          widget.controller.runConfig(isCaseRun: _requestedCaseRun);
+      _activeCaseRun = config.isCaseRun;
       _runMultiplier = config.multiplier;
+      _consumedDailyDouble = config.consumedDailyDouble;
       if (_isAuditMode) {
         _resetAuditSession();
         _playAuditRound();
@@ -1205,7 +1701,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _postRunAdGate(int answeredThisRun) async {
+  Future<void> _postRunAdGate(
+    int answeredThisRun, {
+    bool usedDoubleXpFlow = false,
+  }) async {
+    // C-04 calm monetization invariant: Double-XP flows (rewarded ad or
+    // Director free tap) must never chain into a post-run interstitial.
+    if (usedDoubleXpFlow) return;
     final now = DateTime.now();
     final state = widget.controller.state;
     final gate = InterstitialGate(
@@ -1215,7 +1717,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       runsCompleted: state.runsCompleted,
       lastInterstitialAt: state.lastInterstitialAt == null
           ? null
-          : DateTime.parse(state.lastInterstitialAt!),
+          : DateTime.tryParse(state.lastInterstitialAt!),
       answeredThisRun: answeredThisRun,
       interstitialReady: widget.controller.adGateway.interstitialPreloaded,
       now: now,
@@ -1233,7 +1735,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   bool _exitConfirming = false;
 
   Future<void> _onExit() async {
-    if (_finishing || _exitConfirming || _exited) return;
+    if (_finishing || _exitConfirming || _exited || _routeCovered) return;
     // UI-layer sessions (Audit/Delta, Stroop, Dead Drop) run with
     // the core engine idle: exit pops straight back to the Hub
     // without banking a debrief.
@@ -1261,8 +1763,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _exitConfirming = false;
       if (!confirmed) {
         // STAY: continue exactly where the round was paused (the time
-        // spent in the dialog never counts against the player).
-        _resumeRunTimers();
+        // spent in the dialog never counts against the player), once no
+        // other pause owner (lifecycle / route coverage) remains active.
+        if (!_hasPauseOwner) {
+          _resumeRunTimers();
+        }
         setState(() {});
         return;
       }
@@ -1271,8 +1776,15 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       _exitToHub(bankRun: true);
       return;
     }
-    // Un-progressed exit (no shields lost yet): keep the existing
-    // banked-debrief flow, but drop the dying round's timers first.
+    // C-02: Zero-attempt exit returns straight to the Hub without
+    // banking (+0 beans, no punchcard stamp, no runsCompleted or
+    // streak-day credit) and without showing an empty debrief.
+    if (_engine.shownThisRun <= 0) {
+      _exitToHub(bankRun: false);
+      return;
+    }
+    // Un-progressed exit (at least one attempt, no shields lost yet):
+    // keep the banked-debrief flow, dropping the dying round's timers first.
     _runToken++;
     _cancelRunTimers();
     if (_engine.state != RunState.idle && _engine.state != RunState.over) {
@@ -1283,6 +1795,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     }
   }
 
+  int get _currentSessionShown {
+    if (_isAuditMode) return _auditAnswered;
+    if (_isStroopMode) return _stroopAnswered;
+    if (_isDeadDropMode) return _deadDropAttempted;
+    return _engine.shownThisRun;
+  }
+
   /// Deterministic exit used by ABANDON RUN and the Android system
   /// Back gesture: cancel every pending run timer, invalidate late
   /// callbacks from the dying round, clear all input/modal blockers,
@@ -1290,14 +1809,24 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   void _exitToHub({required bool bankRun}) {
     if (_exited) return;
     _exited = true;
+    _inputLocked = true;
+    _breachCountdownSeconds = null;
     _runToken++; // late callbacks from the dying round die here
     _cancelRunTimers();
     _exitConfirming = false;
     _finishing = true; // nothing else may start a round now
-    _bufferedChoice = null;
-    _bufferedAt = null;
     _bannerTimer?.cancel();
     _bannerText = null;
+    // PR-F hygiene: exiting with zero answered attempts refunds an unused
+    // one-shot dailyDoubleNextRun so accidental immediate EXIT never burns
+    // the player's Daily Case 2x boost. Once >= 1 answer is recorded, it
+    // stays consumed (cannot be farmed by abandoning progressed runs).
+    if (_consumedDailyDouble && _currentSessionShown <= 0) {
+      _consumedDailyDouble = false;
+      widget.controller.restoreUnusedDailyDouble();
+    } else {
+      _consumedDailyDouble = false;
+    }
     if (bankRun) {
       // Stats still bank (the dialog says so) — just without a debrief
       // modal between the player and the Hub.
@@ -1319,6 +1848,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       debugPrint('[Exit] run banking skipped: $e');
       return;
     }
+    if (result.shown <= 0) return;
     unawaited(() async {
       try {
         await widget.controller.finishRun(result);
@@ -1335,6 +1865,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     _timeoutCount = 0;
     _questionShownAt = null;
     _maxDepthSeenThisRun = 1;
+    _breachCountdownSeconds = null;
+    _inputLocked = true;
+    _activeRound = null;
     _bannerTimer?.cancel();
     _bannerText = null;
     _decoyCue = null;
@@ -1388,16 +1921,23 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     };
   }
 
-  /// Grid taps: answer immediately in the question phase; queue
-  /// (buffer) taps landing in the feedback/transition window.
-  void _handlePick(int index) {
-    if (_exitConfirming || _exited) return;
-    if (_engine.state == RunState.question) {
-      _onAnswer(index);
-    } else if (_engine.state == RunState.feedback) {
-      _bufferedChoice = index;
-      _bufferedAt = DateTime.now();
+  /// Grid taps: accepted only for the currently stamped round while in
+  /// the unlocked question phase (no cross-round buffered auto-grading).
+  void _handlePick(int index, {required int roundId}) {
+    if (_inputLocked ||
+        _exitConfirming ||
+        _exited ||
+        _routeCovered ||
+        _lifecyclePaused ||
+        _finishing ||
+        _breachCountdownSeconds != null) {
+      return;
     }
+    final active = _activeRound;
+    if (active == null || active.roundId != roundId) return;
+    if (_engine.state != RunState.question) return;
+    if (index < 0 || index >= active.choices.length) return;
+    _onAnswer(index, roundId: roundId);
   }
 
   /// Streak heat level (visual only): 0 none, 1 >=6, 2 >=10, 3 >=15.
@@ -1459,12 +1999,13 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
     return 'Depth $depth, ${districtForDepth(depth)}';
   }
 
-  /// HUD score line: hearts for engine runs, ✓ correct/total for the
-  /// UI-layer sessions.
+  /// HUD score line: hearts for engine runs, ✓ correct/total for Audit Δ
+  /// & Stroop, and explicit `DROPS ✓ completed/total` for Dead Drop so
+  /// session drops are never confused with per-sequence `STEP x/y` (M-04).
   String get _hudScoreLine {
     if (_isAuditMode) return '✓ $_auditCorrect/$_auditTotal';
     if (_isStroopMode) return '✓ $_stroopCorrect/$_stroopTotal';
-    if (_isDeadDropMode) return '✓ $_deadDropCompleted/$_deadDropTotal';
+    if (_isDeadDropMode) return 'DROPS ✓ $_deadDropCompleted/$_deadDropTotal';
     final lost =
         math.max(0, _engine.startingShields - _engine.shields);
     return List.generate(_engine.shields, (_) => '♥').join(' ') +
@@ -1479,7 +2020,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
       return '$_stroopCorrect correct of $_stroopTotal rounds';
     }
     if (_isDeadDropMode) {
-      return '$_deadDropCompleted sequences of $_deadDropTotal rounds';
+      return '$_deadDropCompleted drops cleared of $_deadDropTotal rounds';
     }
     return 'Shields remaining: ${_engine.shields}';
   }
@@ -1494,18 +2035,27 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final theme = opticById(widget.controller.effectiveThemeId);
-    final round = _engine.currentRound;
+    final activeRound = _activeRound;
+    final round = activeRound?.round ?? _engine.currentRound;
+    final activeAudit = _activeAuditRound;
+    final auditStimulus = _auditStimulus;
+    final breachCountdown = _breachCountdownSeconds;
     final depth = round?.depth ?? _engine.depth;
     final speedFactor = (depth / 30).clamp(0.2, 1.0);
     final heat = _streakHeat;
     final heatColor = _heatColor(heat);
-    // PB / Case chase marker: within 3 depth below the target.
+    // PB / Case chase marker: within 3 depth below the target (engine runs
+    // only — UI-layer sprint drills never chase tunnel depth).
     final bestDepth = widget.controller.state.bestDepth;
     final caseTarget = _caseDepthTarget;
-    final nearBest =
-        bestDepth > 0 && depth >= bestDepth - 3 && depth < bestDepth;
-    final nearCase =
-        caseTarget != null && depth >= caseTarget - 3 && depth < caseTarget;
+    final nearBest = !_isUiLayerMode &&
+        bestDepth > 0 &&
+        depth >= bestDepth - 3 &&
+        depth < bestDepth;
+    final nearCase = !_isUiLayerMode &&
+        caseTarget != null &&
+        depth >= caseTarget - 3 &&
+        depth < caseTarget;
     final chaseMarker = [
       if (nearCase) 'CASE PUSH ★',
       if (nearBest) 'PB CHASE ★',
@@ -1523,10 +2073,14 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
         backgroundColor: AppColors.canvas,
         body: Stack(
           children: [
-            TunnelBackground(
-              state: _tunnelState,
-              speedFactor: speedFactor,
-              theme: theme,
+            TickerMode(
+              enabled:
+                  !_routeCovered && !_lifecyclePaused && TickerMode.of(context),
+              child: TunnelBackground(
+                state: _tunnelState,
+                speedFactor: speedFactor,
+                theme: theme,
+              ),
             ),
             // Rings stay a stimulus-area radar: this mask fades the
             // tunnel out before the answer deck so the concentric rings
@@ -1608,7 +2162,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                       style: TextButton.styleFrom(
                                         minimumSize: const Size(0, 28),
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: AppSpacing.s8,
+                                            horizontal: AppSpacing.s4,
                                             vertical: AppSpacing.s4),
                                         tapTargetSize:
                                             MaterialTapTargetSize.shrinkWrap,
@@ -1628,7 +2182,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: AppSpacing.s8),
+                                    const SizedBox(width: AppSpacing.s4),
                                     Expanded(
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
@@ -1699,10 +2253,10 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                         ],
                                       ),
                                     ),
-                                    const SizedBox(width: AppSpacing.s8),
+                                    const SizedBox(width: AppSpacing.s4),
                                     ConstrainedBox(
                                       constraints:
-                                          const BoxConstraints(maxWidth: 92),
+                                          const BoxConstraints(maxWidth: 52),
                                       child: FittedBox(
                                         fit: BoxFit.scaleDown,
                                         alignment: Alignment.centerRight,
@@ -1743,35 +2297,51 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                   ),
                                 ),
                               SizedBox(height: playGap),
-                              if (!_isUiLayerMode &&
-                                  round != null &&
+                              if (breachCountdown != null)
+                                _BreachCountdownCard(
+                                  secondsRemaining: breachCountdown,
+                                  depth: _engine.depth,
+                                ),
+                              if (breachCountdown == null &&
+                                  !_isUiLayerMode &&
+                                  activeRound != null &&
                                   _engine.state == RunState.showing)
-                                _stimulusCard(round.stimuli[_stimulusIndex],
-                                    depth: round.depth),
+                                _stimulusCard(
+                                    activeRound.round.stimuli[_stimulusIndex
+                                        .clamp(
+                                            0,
+                                            activeRound.round.stimuli.length -
+                                                1)],
+                                    depth: activeRound.round.depth),
                               if (_isAuditMode &&
+                                  auditStimulus != null &&
                                   (_auditPhase == _AuditPhase.showingBefore ||
                                       _auditPhase ==
                                           _AuditPhase.showingAfter))
-                                _stimulusCard(_auditStimulus,
+                                _stimulusCard(auditStimulus,
                                     depth: _auditRoundIndex + 1),
                               if (_isStroopMode &&
+                                  _stroopRound != null &&
                                   (_stroopPhase == _StroopPhase.question ||
                                       _stroopPhase ==
                                           _StroopPhase.feedback))
                                 _StroopCard(round: _stroopRound!),
-                              if (!_isUiLayerMode &&
-                                  round != null &&
+                              if (breachCountdown == null &&
+                                  !_isUiLayerMode &&
+                                  activeRound != null &&
                                   _engine.state == RunState.question)
-                                _QuestionPrompt(round: round),
+                                _QuestionPrompt(prompt: activeRound.prompt),
                               if (_isAuditMode &&
+                                  activeAudit != null &&
                                   (_auditPhase == _AuditPhase.question ||
                                       _auditPhase == _AuditPhase.feedback))
                                 _AuditPrompt(
-                                  round: _auditRound!,
+                                  round: activeAudit.round,
                                   reveal:
                                       _auditPhase == _AuditPhase.feedback,
                                 ),
                               if (_isStroopMode &&
+                                  _stroopRound != null &&
                                   (_stroopPhase == _StroopPhase.question ||
                                       _stroopPhase ==
                                           _StroopPhase.feedback))
@@ -1786,8 +2356,12 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                   sequence: _deadDropSequence,
                                   outcomeCorrect: _deadDropOutcomeCorrect,
                                 ),
-                              if (!_isUiLayerMode &&
-                                  round != null &&
+                              // H-01: Feedback always reveals the graded
+                              // target stimulus (stimuli[targetIndex]),
+                              // never _stimulusIndex (last memorized card).
+                              if (breachCountdown == null &&
+                                  !_isUiLayerMode &&
+                                  activeRound != null &&
                                   _engine.state == RunState.feedback)
                                 AnimatedBuilder(
                                   animation: _pulseController,
@@ -1800,10 +2374,11 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     );
                                   },
                                   child: _stimulusCard(
-                                      round.stimuli[_stimulusIndex],
-                                      depth: round.depth),
+                                      activeRound.targetStimulus,
+                                      depth: activeRound.round.depth),
                                 ),
                               if (_isAuditMode &&
+                                  auditStimulus != null &&
                                   _auditPhase == _AuditPhase.feedback)
                                 AnimatedBuilder(
                                   animation: _pulseController,
@@ -1815,19 +2390,21 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                       child: child,
                                     );
                                   },
-                                  child: _stimulusCard(_auditStimulus,
+                                  child: _stimulusCard(auditStimulus,
                                       depth: _auditRoundIndex + 1),
                                 ),
                               SizedBox(height: playGap),
                               // Timer caption (visual only; the round
                               // timing itself is owned by this screen).
-                              if (round != null && !_isUiLayerMode)
+                              if (breachCountdown == null &&
+                                  activeRound != null &&
+                                  !_isUiLayerMode)
                                 Text(
                                   [
                                     if (_engine.state == RunState.showing)
-                                      'MEMORIZE · ${round.memorizeSeconds.toStringAsFixed(2)}s'
-                                    else if (_bufferedChoice != null)
-                                      'ANSWER BUFFERED'
+                                      'MEMORIZE · ${activeRound.round.memorizeSeconds.toStringAsFixed(2)}s'
+                                    else if (_engine.state == RunState.feedback)
+                                      'LOCKED'
                                     else
                                       'ANSWER',
                                     if (_engine.streak > 0)
@@ -1888,7 +2465,7 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                     switch (_deadDropPhase) {
                                       _DeadDropPhase.showing => 'MEMORIZE',
                                       _DeadDropPhase.recall =>
-                                        'REPEAT $_deadDropProgress/${_deadDropSequence.length}',
+                                        'STEP $_deadDropProgress/${_deadDropSequence.length}',
                                       _DeadDropPhase.feedback =>
                                         _deadDropOutcomeCorrect
                                             ? 'CORRECT'
@@ -1915,45 +2492,69 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                   ),
                                 ),
                               const SizedBox(height: AppSpacing.s12),
+                              // Visual transition lock bar between normal
+                              // rounds (H-02 / M-05).
+                              if (breachCountdown == null &&
+                                  ((!_isUiLayerMode &&
+                                          activeRound != null &&
+                                          _engine.state == RunState.feedback) ||
+                                      (_isAuditMode &&
+                                          activeAudit != null &&
+                                          _auditPhase == _AuditPhase.feedback)))
+                                _TransitionLockBar(
+                                    animation: _lockBarController),
                               // Answer deck: opaque, framed, and painted
                               // ABOVE the tunnel mask so the radar rings
                               // and card labels never overlap.
-                              if (!_isUiLayerMode &&
-                                  round != null &&
+                              if (breachCountdown == null &&
+                                  !_isUiLayerMode &&
+                                  activeRound != null &&
                                   (_engine.state == RunState.question ||
                                       _engine.state == RunState.feedback))
                                 _AnswerDeck(
                                   child: _ChoiceGrid(
-                                    round: round,
+                                    key: ValueKey<int>(activeRound.roundId),
+                                    stamped: activeRound,
                                     selected: _selectedChoice,
-                                    enabled: _engine.state == RunState.question,
-                                    bufferTaps: _engine.state == RunState.feedback,
+                                    enabled:
+                                        _engine.state == RunState.question &&
+                                            !_inputLocked,
                                     maxHeight: deckHeight,
-                                    onPick: _handlePick,
+                                    onPick: (index) => _handlePick(index,
+                                        roundId: activeRound.roundId),
                                   ),
                                 ),
                               if (_isAuditMode &&
+                                  activeAudit != null &&
                                   (_auditPhase == _AuditPhase.question ||
                                       _auditPhase == _AuditPhase.feedback))
                                 _AnswerDeck(
                                   child: _AuditChoiceGrid(
-                                    round: _auditRound!,
+                                    key: ValueKey<int>(activeAudit.roundId),
+                                    round: activeAudit.round,
                                     selectedIndex: _auditSelectedIndex,
-                                    enabled: _auditPhase == _AuditPhase.question,
+                                    enabled:
+                                        _auditPhase == _AuditPhase.question &&
+                                            !_inputLocked,
                                     revealed:
                                         _auditPhase == _AuditPhase.feedback,
                                     maxHeight: deckHeight,
-                                    onPick: _handleAuditPick,
+                                    onPick: (attr) => _handleAuditPick(attr,
+                                        roundId: activeAudit.roundId),
                                   ),
                                 ),
                               if (_isStroopMode &&
+                                  _stroopRound != null &&
                                   (_stroopPhase == _StroopPhase.question ||
                                       _stroopPhase == _StroopPhase.feedback))
                                 _AnswerDeck(
                                   child: _StroopChoiceGrid(
+                                    key: ValueKey<int>(_stroopRoundId),
                                     round: _stroopRound!,
                                     selected: _stroopSelected,
-                                    enabled: _stroopPhase == _StroopPhase.question,
+                                    enabled:
+                                        _stroopPhase == _StroopPhase.question &&
+                                            !_inputLocked,
                                     revealed: _stroopPhase ==
                                         _StroopPhase.feedback,
                                     maxHeight: deckHeight,
@@ -1964,7 +2565,9 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
                                 _AnswerDeck(
                                   child: _DeadDropPadGrid(
                                     flashIndex: _deadDropFlashIndex,
-                                    recall: _deadDropPhase == _DeadDropPhase.recall,
+                                    recall:
+                                        _deadDropPhase == _DeadDropPhase.recall &&
+                                            !_inputLocked,
                                     maxHeight: deckHeight,
                                     onPad: _handleDeadDropPad,
                                   ),
@@ -2015,27 +2618,121 @@ class _RunScreenState extends State<RunScreen> with TickerProviderStateMixin {
   }
 }
 
-class _QuestionPrompt extends StatelessWidget {
-  final Round round;
-  const _QuestionPrompt({required this.round});
-
-  String get _attributeLabel => switch (round.questionAttribute) {
-        Attribute.color => 'COLOUR',
-        Attribute.shape => 'SHAPE',
-        Attribute.direction => 'DIRECTION',
-      };
+/// Compact visual input-lock bar shown during the inter-round feedback
+/// window so players can see input is locked before the next round swaps.
+class _TransitionLockBar extends StatelessWidget {
+  final Animation<double> animation;
+  const _TransitionLockBar({required this.animation});
 
   @override
   Widget build(BuildContext context) {
-    final target = round.targetIndex == 0
-        ? '1ST'
-        : round.targetIndex == 1
-            ? '2ND'
-            : '3RD';
+    return Padding(
+      key: const ValueKey('round-transition-lock-bar'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.s16,
+        vertical: AppSpacing.s4,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'INPUT LOCKED · NEXT ROUND',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: AnimatedBuilder(
+              animation: animation,
+              builder: (context, _) => LinearProgressIndicator(
+                value: (1.0 - animation.value).clamp(0.0, 1.0),
+                minHeight: 4,
+                backgroundColor: AppColors.hairline,
+                valueColor: AlwaysStoppedAnimation<Color>(AppColors.volt),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Post-breach 3-second resume countdown card (Known Issue #2).
+/// Keeps input locked and holds the resumed stimulus until 3 → 2 → 1 completes.
+class _BreachCountdownCard extends StatelessWidget {
+  final int secondsRemaining;
+  final int depth;
+
+  const _BreachCountdownCard({
+    required this.secondsRemaining,
+    required this.depth,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('breach-resume-countdown'),
+      margin: const EdgeInsets.symmetric(horizontal: AppSpacing.s24),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.s24,
+        vertical: AppSpacing.s24,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.volt, width: 1.5),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'SIGNAL RESTORED',
+            style: TextStyle(
+              color: AppColors.volt,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.6,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s12),
+          Text(
+            '$secondsRemaining',
+            key: const ValueKey('breach-countdown-value'),
+            style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                  color: AppColors.textPrimary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          Text(
+            'RESUMING DEPTH $depth IN ${secondsRemaining}s',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuestionPrompt extends StatelessWidget {
+  final String prompt;
+  const _QuestionPrompt({required this.prompt});
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.all(AppSpacing.s16),
       child: Text(
-        'WHAT $_attributeLabel WAS THE ${round.stimuli.length == 1 ? '' : '$target '}CARD?',
+        prompt,
         textAlign: TextAlign.center,
         style: Theme.of(context).textTheme.headlineLarge,
       ),
@@ -2068,13 +2765,9 @@ String choiceSemanticsLabel(
 }
 
 class _ChoiceGrid extends StatelessWidget {
-  final Round round;
+  final _StampedRound stamped;
   final int? selected;
   final bool enabled;
-
-  /// When true (feedback window), taps are captured as buffered input
-  /// by the parent instead of being dropped.
-  final bool bufferTaps;
 
   /// Vertical budget from the answer deck; cells stretch to fill it
   /// (clamped) so the deck reads as anchored. Null = legacy ratio.
@@ -2082,10 +2775,10 @@ class _ChoiceGrid extends StatelessWidget {
   final void Function(int) onPick;
 
   const _ChoiceGrid({
-    required this.round,
+    super.key,
+    required this.stamped,
     required this.selected,
     required this.enabled,
-    this.bufferTaps = false,
     this.maxHeight,
     required this.onPick,
   });
@@ -2097,7 +2790,8 @@ class _ChoiceGrid extends StatelessWidget {
       );
 
   Widget _buildGrid(BuildContext context, double availableWidth) {
-    final columns = round.choices.length == 6 ? 3 : 2;
+    final choices = stamped.choices;
+    final columns = choices.length == 6 ? 3 : 2;
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -2106,7 +2800,7 @@ class _ChoiceGrid extends StatelessWidget {
         mainAxisSpacing: AppSpacing.s8,
         crossAxisSpacing: AppSpacing.s8,
         childAspectRatio: filledGridAspectRatio(
-          itemCount: round.choices.length,
+          itemCount: choices.length,
           columns: columns,
           width: availableWidth,
           maxHeight: maxHeight,
@@ -2115,21 +2809,21 @@ class _ChoiceGrid extends StatelessWidget {
           maxRatio: 2.2,
         ),
       ),
-      itemCount: round.choices.length,
+      itemCount: choices.length,
       itemBuilder: (context, index) {
-        final choice = round.choices[index];
+        final choice = choices[index];
         final isSelected = selected == index;
-        final showCorrect = !enabled && index == round.correctIndex;
+        final showCorrect = !enabled && index == stamped.expectedAnswer;
         final showWrong = !enabled && isSelected && !showCorrect;
         return Semantics(
           container: true,
           button: true,
-          enabled: enabled || bufferTaps,
+          enabled: enabled,
           selected: isSelected,
           label: choiceSemanticsLabel(choice,
               showCorrect: showCorrect, showWrong: showWrong),
           child: InkWell(
-          onTap: (enabled || bufferTaps) ? () => onPick(index) : null,
+          onTap: enabled ? () => onPick(index) : null,
           child: Container(
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -2313,6 +3007,7 @@ class _StroopChoiceGrid extends StatelessWidget {
   final void Function(StimulusColor) onPick;
 
   const _StroopChoiceGrid({
+    super.key,
     required this.round,
     required this.selected,
     required this.enabled,
@@ -2581,6 +3276,7 @@ class _AuditChoiceGrid extends StatelessWidget {
   final void Function(Attribute) onPick;
 
   const _AuditChoiceGrid({
+    super.key,
     required this.round,
     required this.selectedIndex,
     required this.enabled,

@@ -346,7 +346,7 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed) return;
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       if (_isPlayingBgm) {
         _bgmPlayerPrimary?.pause();
       }
@@ -355,7 +355,11 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
           _isInActiveRun &&
           _settings.music &&
           _settings.musicVolume > 0.0001) {
-        _bgmPlayerPrimary?.resume();
+        if (_isPlayingBgm) {
+          _bgmPlayerPrimary?.resume();
+        } else {
+          startGameplayBgm();
+        }
       }
     }
   }
@@ -466,17 +470,21 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
     AudioPlayer player,
     double effectiveVol,
   ) async {
-    // Fire-and-forget from resumeBgm: swallowing a resume failure leaves
-    // BGM silent, which is the same outcome as a failed resume that
-    // reached the unhandled-error handler — minus the zone error.
     try {
       await player.setReleaseMode(ReleaseMode.loop);
-      await player.resume();
+      if (player.state != PlayerState.playing) {
+        await player.resume();
+      }
       if (!_isPlayingBgm || _disposed) {
         await player.pause();
         return;
       }
-      _fadeBgmVolume(player, from: 0.0, to: effectiveVol);
+      final currentVol = player.volume;
+      if ((currentVol - effectiveVol).abs() > 0.01) {
+        _fadeBgmVolume(player, from: currentVol, to: effectiveVol);
+      } else {
+        await player.setVolume(effectiveVol);
+      }
     } catch (e, st) {
       _isPlayingBgm = false;
       debugPrint('[AudioGateway BGM] Resume failed: $e\n$st');
@@ -507,7 +515,9 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
       player.setVolume(vol.clamp(0.0, 1.0));
       if (step >= steps) {
         timer.cancel();
-        onDone?.call();
+        if (!_disposed && !_isInActiveRun && !_isPlayingBgm) {
+          onDone?.call();
+        }
       }
     });
   }
@@ -557,7 +567,9 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
       from: player.volume,
       to: 0.0,
       onDone: () {
-        if (!_disposed) unawaited(player.pause());
+        if (!_disposed && !_isInActiveRun && !_isPlayingBgm) {
+          unawaited(player.pause());
+        }
       },
     );
   }
@@ -619,8 +631,9 @@ class LiveAudioGateway with WidgetsBindingObserver implements AudioGateway {
           debugPrint('[AudioGateway SFX] Voice $voiceIndex rate restore unavailable: $e');
         }
       }
+      if (_disposed) return;
       final sfxPath = await _resolveSfxAsset(cue);
-      if (sfxPath == null) return;
+      if (sfxPath == null || _disposed) return;
       debugPrint(
         '[AudioGateway SFX] Voice $voiceIndex playing cue: ${cue.name} ($sfxPath) at vol $volume',
       );

@@ -16,7 +16,27 @@ import '../theme/app_theme.dart';
 
 class BannerPlaceholder extends StatefulWidget {
   final bool isAdFree;
-  const BannerPlaceholder({super.key, required this.isAdFree});
+
+  /// True only on the idle Hub tab (never on Dossier, Rig, or active runs).
+  final bool isIdleHubScreen;
+
+  /// Test-only hook to exercise bounded retry & recovery deterministically
+  /// without a live AdMob platform channel. Returning true marks the banner
+  /// loaded; returning false triggers the bounded retry timer.
+  @visibleForTesting
+  final Future<bool> Function()? bannerLoader;
+
+  /// Test-only override for retry backoff durations.
+  @visibleForTesting
+  final List<Duration>? retryDelays;
+
+  const BannerPlaceholder({
+    super.key,
+    required this.isAdFree,
+    this.isIdleHubScreen = true,
+    this.bannerLoader,
+    this.retryDelays,
+  });
 
   @override
   State<BannerPlaceholder> createState() => _BannerPlaceholderState();
@@ -27,64 +47,187 @@ class BannerPlaceholder extends StatefulWidget {
 const double bannerSlotHeight = 60;
 
 class _BannerPlaceholderState extends State<BannerPlaceholder> {
+  static const List<Duration> _defaultRetryDelays = [
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+  ];
+
   BannerAd? _bannerAd;
   bool _isLoaded = false;
+  bool _loadInFlight = false;
+  int _retryAttempts = 0;
+  int _loadGeneration = 0;
+  Timer? _retryTimer;
+
+  bool get _isEligible =>
+      !kIsWeb &&
+      shouldShowBanner(
+        isAdFree: widget.isAdFree,
+        isIdleHubScreen: widget.isIdleHubScreen,
+      );
 
   @override
   void initState() {
     super.initState();
-    if (!kIsWeb &&
-        shouldShowBanner(isAdFree: widget.isAdFree, isIdleHubScreen: true)) {
+    if (_isEligible) {
       _loadBanner();
     }
   }
 
+  void _safeDispose(Ad? ad) {
+    if (ad == null) return;
+    try {
+      ad.dispose().ignore();
+    } catch (_) {}
+  }
+
+  void _teardownBanner() {
+    _loadGeneration++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _loadInFlight = false;
+    _retryAttempts = 0;
+    _isLoaded = false;
+    final ad = _bannerAd;
+    _bannerAd = null;
+    _safeDispose(ad);
+  }
+
+  void _scheduleRetry() {
+    if (!mounted || !_isEligible || _loadInFlight) return;
+    final delays = widget.retryDelays ?? _defaultRetryDelays;
+    if (_retryAttempts >= delays.length) return;
+    final delay = delays[_retryAttempts];
+    _retryAttempts++;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (!mounted || !_isEligible) return;
+      _loadBanner();
+    });
+  }
+
   void _loadBanner() {
-    _bannerAd = BannerAd(
-      adUnitId: AppConfig.bannerAdUnitId,
-      size: AdSize.banner,
-      request: const AdRequest(),
-      listener: BannerAdListener(
-        onAdLoaded: (ad) {
-          if (mounted) setState(() => _isLoaded = true);
-        },
-        onAdFailedToLoad: (ad, error) {
-          ad.dispose();
-          if (mounted) setState(() => _isLoaded = false);
-        },
-      ),
-    )..load();
+    if (_loadInFlight || !_isEligible) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _loadInFlight = true;
+    final gen = ++_loadGeneration;
+
+    final customLoader = widget.bannerLoader;
+    if (customLoader != null) {
+      unawaited(() async {
+        var loaded = false;
+        try {
+          loaded = await customLoader();
+        } catch (e) {
+          debugPrint('[BannerPlaceholder] custom load failed: $e');
+          loaded = false;
+        }
+        if (gen != _loadGeneration || !mounted || !_isEligible) return;
+        _loadInFlight = false;
+        if (loaded) {
+          _retryAttempts = 0;
+          setState(() => _isLoaded = true);
+        } else {
+          setState(() => _isLoaded = false);
+          _scheduleRetry();
+        }
+      }());
+      return;
+    }
+
+    try {
+      final ad = BannerAd(
+        adUnitId: AppConfig.bannerAdUnitId,
+        size: AdSize.banner,
+        request: const AdRequest(),
+        listener: BannerAdListener(
+          onAdLoaded: (loadedAd) {
+            if (gen != _loadGeneration ||
+                !mounted ||
+                !_isEligible ||
+                !identical(_bannerAd, loadedAd)) {
+              _safeDispose(loadedAd);
+              return;
+            }
+            _loadInFlight = false;
+            _retryAttempts = 0;
+            setState(() => _isLoaded = true);
+          },
+          onAdFailedToLoad: (failedAd, error) {
+            _safeDispose(failedAd);
+            if (gen != _loadGeneration) return;
+            if (identical(_bannerAd, failedAd)) {
+              _bannerAd = null;
+            }
+            _loadInFlight = false;
+            if (mounted) {
+              setState(() => _isLoaded = false);
+            }
+            _scheduleRetry();
+          },
+        ),
+      );
+      _bannerAd = ad;
+      unawaited(
+        ad.load().catchError((Object e, StackTrace st) {
+          debugPrint('[BannerPlaceholder] load failed: $e');
+          if (gen != _loadGeneration) return;
+          if (identical(_bannerAd, ad)) {
+            _bannerAd = null;
+            _safeDispose(ad);
+          }
+          _loadInFlight = false;
+          if (mounted) {
+            setState(() => _isLoaded = false);
+          }
+        }),
+      );
+    } catch (e) {
+      debugPrint('[BannerPlaceholder] init failed: $e');
+      _bannerAd = null;
+      _loadInFlight = false;
+    }
   }
 
   @override
   void didUpdateWidget(covariant BannerPlaceholder oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Going ad-free mid-session (purchase or season pass): drop the
-    // loaded banner instead of keeping a hidden ad alive until unmount.
-    if (!oldWidget.isAdFree && widget.isAdFree) {
-      _bannerAd?.dispose();
-      _bannerAd = null;
-      _isLoaded = false;
+    final wasEligible = !kIsWeb &&
+        shouldShowBanner(
+          isAdFree: oldWidget.isAdFree,
+          isIdleHubScreen: oldWidget.isIdleHubScreen,
+        );
+    final nowEligible = _isEligible;
+    // Going ad-free or leaving the idle Hub tab: drop the ad and cancel
+    // any pending retry timer instead of keeping them alive off-screen.
+    if (wasEligible && !nowEligible) {
+      _teardownBanner();
+    } else if (!wasEligible && nowEligible) {
+      _retryAttempts = 0;
+      _loadBanner();
     }
   }
 
   @override
   void dispose() {
-    _bannerAd?.dispose();
+    _teardownBanner();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // Gated off (ad-free or web): no slot at all. When a
-    // banner is eligible the slot is ALWAYS reserved at a fixed
-    // height — before load, after load, and after a failed load —
+    // Gated off (ad-free, non-Hub tab, or web): no slot at all. When a
+    // banner is eligible the slot is ALWAYS reserved at a fixed height —
+    // before load, during retries, after load, and after failed loads —
     // so surrounding layout (Hub bottom nav) never jumps.
-    if (kIsWeb ||
-        !shouldShowBanner(isAdFree: widget.isAdFree, isIdleHubScreen: true)) {
+    if (!_isEligible) {
       return const SizedBox.shrink();
     }
     return SizedBox(
+      key: const ValueKey('banner-placeholder-slot'),
       height: bannerSlotHeight,
       child: (_isLoaded && _bannerAd != null)
           ? Center(
@@ -99,26 +242,29 @@ class _BannerPlaceholderState extends State<BannerPlaceholder> {
   }
 }
 
-/// Runs [operation] (an ad load/show) behind a minimal modal
-/// loading indicator with a Cancel button, so a slow rewarded load
-/// never looks like a silent hang.
-///
-/// Returns the operation result, or null if the user cancelled the
-/// indicator or the operation threw. Cancelling dismisses the
-/// indicator immediately; the underlying operation is not aborted
-/// (the ad gateway has no cancel), so an ad that still loads may
-/// show and grant — callers treat null as "user backed out" and
-/// skip their success UI. Errors are logged and reported as null
-/// (callers show their existing "ad unavailable" fallback).
-Future<T?> withAdLoadingIndicator<T>(
-  BuildContext context,
-  Future<T> Function() operation,
-) async {
-  final overlay = Overlay.of(context, rootOverlay: true);
-  final cancelCompleter = Completer<void>();
-  var cancelled = false;
-  final entry = OverlayEntry(
-    builder: (overlayContext) => Material(
+class _AdLoadingOverlay extends StatefulWidget {
+  final VoidCallback onCancel;
+  final VoidCallback onDisposed;
+
+  const _AdLoadingOverlay({
+    required this.onCancel,
+    required this.onDisposed,
+  });
+
+  @override
+  State<_AdLoadingOverlay> createState() => _AdLoadingOverlayState();
+}
+
+class _AdLoadingOverlayState extends State<_AdLoadingOverlay> {
+  @override
+  void dispose() {
+    widget.onDisposed();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
       color: Colors.black54,
       child: Center(
         child: Container(
@@ -135,26 +281,80 @@ Future<T?> withAdLoadingIndicator<T>(
               const Text('Loading ad…'),
               const SizedBox(height: AppSpacing.s16),
               TextButton(
-                onPressed: () {
-                  if (cancelled) return;
-                  cancelled = true;
-                  if (!cancelCompleter.isCompleted) {
-                    cancelCompleter.complete();
-                  }
-                },
+                onPressed: widget.onCancel,
                 child: const Text('CANCEL'),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Runs [operation] (an ad load/show) behind a minimal modal
+/// loading indicator with a Cancel button, so a slow rewarded load
+/// never looks like a silent hang.
+///
+/// Returns the operation result, or null if the user cancelled the
+/// indicator, the caller/overlay unmounted, or the operation threw.
+/// Cancelling dismisses the indicator immediately; the underlying
+/// operation is not aborted (the ad gateway has no cancel), so an ad
+/// that still loads may show and grant — callers treat null as "user
+/// backed out" and skip their success UI. Errors are logged and
+/// reported as null (callers show their existing "ad unavailable"
+/// fallback).
+Future<T?> withAdLoadingIndicator<T>(
+  BuildContext context,
+  Future<T> Function() operation,
+) async {
+  if (!context.mounted) return null;
+  final overlay = Overlay.of(context, rootOverlay: true);
+  final cancelCompleter = Completer<void>();
+  var dismissed = false;
+  var entryRemoved = false;
+  late final OverlayEntry entry;
+
+  void removeEntryOnce() {
+    if (entryRemoved) return;
+    entryRemoved = true;
+    if (entry.mounted) {
+      entry.remove();
+    }
+  }
+
+  void dismiss({required bool removeEntry}) {
+    if (dismissed) return;
+    dismissed = true;
+    if (removeEntry) {
+      removeEntryOnce();
+    } else {
+      entryRemoved = true;
+    }
+    if (!cancelCompleter.isCompleted) {
+      cancelCompleter.complete();
+    }
+  }
+
+  entry = OverlayEntry(
+    builder: (overlayContext) => _AdLoadingOverlay(
+      onCancel: () => dismiss(removeEntry: true),
+      onDisposed: () {
+        // Triggered if the root Overlay tears down while the indicator is
+        // still active; never call entry.remove() from inside dispose().
+        if (!entryRemoved) {
+          dismiss(removeEntry: false);
+        }
+      },
     ),
   );
   overlay.insert(entry);
   try {
     final Future<T?> safeOperation = () async {
       try {
-        return await operation();
+        final value = await operation();
+        if (dismissed || !context.mounted) return null;
+        return value;
       } catch (e, st) {
         debugPrint('[AdLoading] operation failed: $e\n$st');
         return null;
@@ -164,9 +364,9 @@ Future<T?> withAdLoadingIndicator<T>(
       safeOperation,
       cancelCompleter.future.then<T?>((_) => null),
     ]);
-    return cancelled ? null : result;
+    return (dismissed || !context.mounted) ? null : result;
   } finally {
-    entry.remove();
+    removeEntryOnce();
   }
 }
 
